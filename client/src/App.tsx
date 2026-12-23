@@ -4833,12 +4833,14 @@ export function App() {
         impact: `省宣傳 ${fmt(lossPromo.reduce((a, b) => a + b.promoCost, 0))}/日，另降薪資`,
         actionLabel: "套用成本控管策略",
         onApply: () => {
-          applyPromoChanges(lossPromo.map((b) => b.id), false);
-          let adjusted = 0;
-          for (const b of overStaffed) if (adjustStaffToRecommended(b.id, true)) adjusted += 1;
-          sceneRef.current?.setStaff(staffModes());
-          toast(`成本控管完成：關宣傳 ${lossPromo.length} 間・調整編制 ${adjusted} 間。`);
-          saveSoon(); bump();
+          askGroupHire(overStaffed.reduce((sum, b) => sum + missingFor(b.id), 0), "成本控管", () => {
+            applyPromoChanges(lossPromo.map((b) => b.id), false);
+            let adjusted = 0;
+            for (const b of overStaffed) if (adjustStaffToRecommended(b.id, true)) adjusted += 1;
+            sceneRef.current?.setStaff(staffModes());
+            toast(`成本控管完成：關宣傳 ${lossPromo.length} 間・調整編制 ${adjusted} 間。`);
+            saveSoon(); bump();
+          });
         },
       },
       {
