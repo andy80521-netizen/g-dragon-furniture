@@ -43,7 +43,7 @@ import {
   CHALLENGE_LABEL, FESTIVAL_TRAFFIC, GROUP_HIRE_FEE, ONSITE_GROWTH, PRICE_LABELS, PRICE_TICKET,
   bottleneckLosses, bestBranchPrice, branchPriceFactor, branchStars, brandQuality, challengeProgress,
   checkoutCapacity, checkoutFactor, effectiveGrowth, emptyToday, findBottleneck, jobRewardScale,
-  loadChallenge, loadDayProgress, localPromoCost, managementCostPerDay, managementRate,
+  loadChallenge, loadDayProgress, localPromoCost,
   openCostMultiplier, panelLock, priceTraffic, promoLift, promoStaffFit, repeatFactor, rescueOptions,
   rollChallenge, saveChallenge, saveDayProgress, seasonDemand, seasonOf,
   type BottleneckId, type BranchStars, type ChallengeState, type DayStamp, type RescueOption, type TodayStats,
@@ -1197,7 +1197,7 @@ export function App() {
     sales: number; customers: number; wages: number; branchIncome: number; factoryOutput: number; profit: number;
     hqOutput: number; hqOpsCost: number;
     weeklySettled: boolean; weeklyProfit: number; weeklyPayroll: number; weeklyBenefits: number; weeklyOps: number; nextSettlementDay: number;
-    weeklyReportHeadline: string; managementCost: number; liveCash: number; rescue: RescueOption[] | null;
+    weeklyReportHeadline: string; liveCash: number; rescue: RescueOption[] | null;
   }>(null);
   const [role, setRole] = useState<RoleId>("boss"); // 開始遊戲的原角色就是 G-Dragon 老闆本人
   const [task, setTask] = useState<RoleTaskDef | null>(null);
@@ -2390,7 +2390,6 @@ export function App() {
           a + hqDeptOpsCostPerDay(dept, hqStaff.filter((st) => st.dept === dept.name).length), 0);
         // 本店在地宣傳每日成本（其他分店已含在 branchGrossIncome 內）
         const herePromoCost = branchPromoCost(g.branchId);
-        const managementCost = managementCostPerDay(g.branches.length, branchIncome);
         // 現場營業額每日入帳：把今天的現場收入從待結算轉成現金。以前
         // 累積的待結算金額不動，下次每週結算照發。
         const liveCash = Math.max(0, Math.min(todayRef.current.cash, g.weekly.pendingProfit));
@@ -2404,7 +2403,7 @@ export function App() {
         }
         g.weekly.pendingProfit += branchIncome + factoryOutput + hqOutput + customIncome - herePromoCost;
         g.weekly.pendingPayroll += wages;
-        g.weekly.pendingOps += hqOpsCost + managementCost;
+        g.weekly.pendingOps += hqOpsCost;
         // 每日團隊業績成長點：盈利＋編制對齊＋落後追趕加成，
         // 讓每間分店靠努力朝一致營收標準前進，達標後無上限。
         const growthToday = accrueDailyBranchGrowth();
@@ -2486,11 +2485,11 @@ export function App() {
         setDaySummary({
           sales: todayRef.current.sales, customers: todayRef.current.customers,
           wages, branchIncome, factoryOutput,
-          profit: todayRef.current.sales + branchIncome + factoryOutput + hqOutput + customIncome - herePromoCost - wages - hqOpsCost - managementCost,
+          profit: todayRef.current.sales + branchIncome + factoryOutput + hqOutput + customIncome - herePromoCost - wages - hqOpsCost,
           hqOutput, hqOpsCost,
           weeklySettled: isSettlementDay, weeklyProfit, weeklyPayroll, weeklyBenefits, weeklyOps,
           nextSettlementDay: g.day + ((7 - (g.day % 7)) % 7 || 7),
-          weeklyReportHeadline, managementCost, liveCash,
+          weeklyReportHeadline, liveCash,
           rescue: isSettlementDay && g.money < 0
             ? rescueOptions(-g.money, INITIAL_PRODUCTS.reduce((a, p) =>
                 a + Math.floor((g.stock[p.id] ?? 0) / 2) * p.cost * 0.7, 0))
@@ -4744,13 +4743,11 @@ export function App() {
       a + hqDeptOutputPerDay(dept, hqStaff.filter((st) => st.dept === dept.name)), 0);
     const dailyOps = HQ_DEPARTMENTS.reduce((a, dept) =>
       a + hqDeptOpsCostPerDay(dept, hqStaff.filter((st) => st.dept === dept.name).length), 0);
-    const dailyManagement = managementCostPerDay(g.branches.length,
-      branches.reduce((a, b) => a + (b.isCurrent ? 0 : b.grossDay), 0));
     const dailyPayroll = g.staff.reduce((a, st) => a + staffDailyWageCost(st, g.day), 0);
     const weeklyBenefits = benefitWeeklyCost(g.benefits);
     const dailyBenefits = Math.round(weeklyBenefits / 7);
     const dailyGross = dailyBranchGross + dailyFactoryOutput + dailyHqOutput;
-    const dailyNet = dailyGross - dailyPayroll - dailyOps - dailyManagement - dailyBenefits;
+    const dailyNet = dailyGross - dailyPayroll - dailyOps - dailyBenefits;
     const bonusPoolEstimate = (g.benefits.bonus ?? 0) > 0 && g.weekly.pendingProfit > g.weekly.pendingPayroll
       ? Math.round((g.weekly.pendingProfit - g.weekly.pendingPayroll) * 0.04 * (g.benefits.bonus ?? 0)) : 0;
     const projectedWeekNet = g.weekly.pendingProfit - g.weekly.pendingPayroll
@@ -5020,7 +5017,7 @@ export function App() {
       cumulativeNet: (g.weekly.totalSettledProfit ?? 0)
         - (g.weekly.totalSettledPayroll ?? 0) - (g.weekly.totalSettledOps ?? 0),
       dailyGross, dailyBranchGross, dailyFactoryOutput, dailyHqOutput,
-      dailyPayroll, dailyOps: dailyOps + dailyManagement, dailyBenefits, dailyNet,
+      dailyPayroll, dailyOps, dailyBenefits, dailyNet,
       netMargin: dailyGross > 0 ? dailyNet / dailyGross : 0,
       payrollRatio: dailyGross > 0 ? dailyPayroll / dailyGross : 0,
       branches, suggestions: suggestions.slice(0, 6), strategies,
@@ -8348,9 +8345,6 @@ export function App() {
               <Row label="工廠五部門產值（計入本週待結算）" value={fmt(daySummary.factoryOutput)} />
               <Row label="總部八部門產值（混搭制，計入本週待結算）" value={fmt(daySummary.hqOutput)} />
               <Row label="總部運營成本（辦公室／IT／部門固定成本）" value={`-${fmt(daySummary.hqOpsCost)}`} />
-              {daySummary.managementCost > 0 && (
-                <Row label={`跨城市管理成本（分店營收的 ${(managementRate(g.branches.length) * 100).toFixed(1)}%）`} value={`-${fmt(daySummary.managementCost)}`} />
-              )}
               <Row label={`全公司今日人事支出（${g.staff.length} 人，計入本週待結算）`} value={`-${fmt(daySummary.wages)}`} />
               <div className="my-1 border-t border-dashed border-slate-300" />
               {daySummary.weeklySettled ? (
@@ -8534,7 +8528,7 @@ export function App() {
               <li><b>時間：</b>開選單或按暫停，時間會一起停；體驗職位時照常營業。</li>
               <li><b>親自經營：</b>體驗職位和解決瓶頸會累積成長點，本店最多，其他分店也會跟著進步；同職位一天重複做效果遞減。</li>
               <li><b>售價：</b>平價適合剛起步，精品要靠裝潢和聲譽支撐；分店頁會提示目前最適合哪一種。</li>
-              <li><b>擴張：</b>店越多，下一間越貴，跨城市管理成本也越高。</li>
+              <li><b>擴張：</b>店越多，下一間越貴。</li>
               <li><b>一天：</b>9:00 開店、15:00 換班、21:00 打烊；分店收入與薪資每週結算，天數累積不歸零。</li>
               <li><b>分店：</b>全球 50 城，依地區分組；點開看詳細，可前往巡視。</li>
               <li><b>宣傳：</b>可多選分店一次投放；在地宣傳要有足夠人手才划算。</li>

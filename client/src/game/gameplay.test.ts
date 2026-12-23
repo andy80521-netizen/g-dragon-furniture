@@ -1,7 +1,7 @@
 import { beforeEach, expect, test } from "bun:test";
 import {
   bestBranchPrice, branchPriceFactor, checkoutFactor, effectiveGrowth, emptyToday, findBottleneck,
-  loadDayProgress, managementCostPerDay, openCostMultiplier, panelLock, priceTraffic, PRICE_TICKET,
+  loadDayProgress, openCostMultiplier, panelLock, priceTraffic, PRICE_TICKET,
   promoLift, rescueOptions, rollChallenge, saveDayProgress, seasonOf,
 } from "./gameplay";
 
@@ -34,13 +34,11 @@ test("瓶頸會依狀況切換", () => {
   expect(findBottleneck({ ...base, coverage: 0.3 }).id).toBe("staff");
   expect(checkoutFactor(0, 0.8, 7)).toBe(1);
 });
-test("擴張成本遞增、成長遞減但不封頂、管理費不會吃光收入", () => {
+test("擴張成本遞增、成長遞減但不封頂", () => {
   expect(openCostMultiplier(10)).toBeGreaterThan(openCostMultiplier(2));
   expect(effectiveGrowth(12)).toBe(12);
   expect(effectiveGrowth(60)).toBeGreaterThan(effectiveGrowth(40));
   expect(effectiveGrowth(60)).toBeLessThan(60);
-  expect(managementCostPerDay(3, 1e6)).toBe(0);
-  expect(managementCostPerDay(50, 1e6)).toBeLessThanOrEqual(280000);
 });
 test("當天時刻只在與存檔完全相符時使用", () => {
   const stamp = { day: 3, totalSales: 100, totalCustomers: 5, pendingProfit: 100 };

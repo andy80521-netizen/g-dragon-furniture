@@ -108,14 +108,6 @@ export function effectiveGrowth(points: number): number {
 export function openCostMultiplier(ownedBranches: number): number {
   return 2 + Math.max(0, ownedBranches - 1) * 1.3;
 }
-/** 跨城市管理成本占分店營收的比例：前 3 間免費，之後逐間提高，最高 28% */
-export function managementRate(ownedBranches: number): number {
-  return Math.min(0.28, Math.max(0, ownedBranches - 3) * 0.008);
-}
-export function managementCostPerDay(ownedBranches: number, branchIncomePerDay: number): number {
-  return Math.round(Math.max(0, branchIncomePerDay) * managementRate(ownedBranches));
-}
-
 // ---------------------------------------------------------------- 三星分店
 export interface BranchStars { revenue: boolean; service: boolean; feature: boolean; total: number }
 export function branchStars(input: {
