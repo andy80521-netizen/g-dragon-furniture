@@ -557,7 +557,8 @@ export const branchStandardProgress = (grossDay: number): number =>
 export function branchCoverageFactor(morning: number, evening: number): number {
   const m = Math.max(0, morning);
   const e = Math.max(0, evening);
-  const effective = m + e > 0 ? (2 * m * e) / (m + e) : 0;
+  if (m + e <= 0) return 0; // 整間店沒有人值班就沒有收入
+  const effective = (2 * m * e) / (m + e);
   return 0.35 + 0.89 * (1 - Math.exp(-effective / 10))
     + (effective > 11 ? 0.1 * Math.log(effective / 11) : 0);
 }

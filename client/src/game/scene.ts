@@ -15,7 +15,7 @@ export interface SceneCallbacks {
   /** 回傳進店時的售價定位，結帳時照這個價格算 */
   onCustomerEnter: () => number;
   // 逛完後決定要不要買；要買的人才去排隊，輪到時才結帳
-  wantsToBuy: () => boolean;
+  wantsToBuy: () => "buy" | "no" | "soldout";
   requestSale: (priceTier: number) => SaleResult;
   onCustomerGaveUp: () => void;
   onTrashCleaned?: () => void;
@@ -6575,9 +6575,12 @@ export function createScene(canvas: HTMLCanvasElement, cb: SceneCallbacks): Scen
             c.retries = 0;
             c.path = routeTo(c, dest.x, dest.z);
             c.state = "walk";
-          } else if (!c.mystery && !cb.wantsToBuy()) {
-            leaveStore(c); // 只逛不買
-          } else if (!joinQueue(c)) giveUp(c);
+          } else {
+            const wish = c.mystery ? "buy" : cb.wantsToBuy();
+            if (wish === "soldout") nearText(c, "想買的賣完了…", "#b91c1c");
+            if (wish !== "buy") leaveStore(c); // 只逛不買，或想買的缺貨
+            else if (!joinQueue(c)) giveUp(c);
+          }
         }
       } else if (c.state === "queue") {
         // 換班後收銀線變少：改排還開著的線

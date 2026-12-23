@@ -62,6 +62,7 @@ export interface FlowInput {
   arrivals: number; conversion: number; capacity: number;
   /** 庫存補滿／人手補足時的成交率，用來算真正少賺多少 */
   conversionStocked: number; conversionStaffed: number;
+  /** 客人想買的東西裡，有貨的比例（依熱賣程度加權） */
   stockRatio: number;
 }
 export function bottleneckLosses(input: FlowInput): { checkout: number; stock: number; staff: number } {
@@ -79,7 +80,7 @@ export function findBottleneck(input: FlowInput): Bottleneck {
     { id: "checkout", loss: checkoutLoss, label: "結帳排隊",
       detail: `想結帳的客人比結帳能力多，照目前人手，約 ${pct(checkoutLoss)} 會等不到結帳而離開。` },
     { id: "stock", loss: stockLoss, label: "商品缺貨",
-      detail: `有 ${pct(1 - input.stockRatio)} 的商品賣完了，客人找不到想買的東西。` },
+      detail: `客人想買的東西有 ${pct(1 - input.stockRatio)} 賣完了，遇到缺貨的客人約六成會直接離開。` },
     { id: "staff", loss: staffLoss, label: "人手不足",
       detail: `現場接待人手不夠，成交約少 ${pct(staffLoss)}。` },
   ];
@@ -89,6 +90,46 @@ export function findBottleneck(input: FlowInput): Bottleneck {
     detail: "進店人數已到這間店的上限，再打廣告也不會更多。想賺更多，可以提高每位客人的消費，或把力氣放到其他分店。" };
   return { id: "traffic", loss: 0, label: "客流",
     detail: "目前人手、庫存和結帳都跟得上，想賺更多就要吸引更多客人。" };
+}
+
+// ---------------------------------------------------------------- 缺貨與補貨
+/** 想買的東西賣完時，直接離開的機率；其餘的人改買別的 */
+export const SOLD_OUT_LEAVE = 0.6;
+/** 缺貨對成交率的影響；stocked = 想買的東西有貨的比例 */
+export function stockFactor(stocked: number): number {
+  return stocked <= 0 ? 0 : 1 - SOLD_OUT_LEAVE * (1 - clamp(stocked, 0, 1));
+}
+/** 工廠每晚補貨：幾項、每項幾件。只夠救急，主要庫存要自己補 */
+export const NIGHT_RESTOCK = { items: 3, qty: 2 } as const;
+
+// ---------------------------------------------------------------- 上櫃上市
+export const LISTING = {
+  otc: { raise: 200000, fee: 50000, level: 5, branches: 3, satisfaction: 68 },
+  listed: { raise: 800000, fee: 150000, level: 10, branches: 6, satisfaction: 75 },
+} as const;
+/** 每次增發的股數，以及正面消息吸引認購的股數倍率 */
+export const ISSUE_SHARES = 5000;
+export const NEWS_SHARE_SCALE = 0.35;
+
+// ---------------------------------------------------------------- 公司規模
+/** 媒體宣傳與裝潢費用：每多一間店 +6% */
+export function companyCostScale(branchCount: number): number {
+  return 1 + Math.max(0, branchCount - 1) * 0.06;
+}
+export function mediaCost(base: number, branchCount: number): number {
+  return Math.round((base * companyCostScale(branchCount)) / 100) * 100;
+}
+export function renovationCost(level: number, branchCount: number): number {
+  return Math.round((20000 * (level + 1) * companyCostScale(branchCount)) / 100) * 100;
+}
+/** 每日任務：獎勵每多一間店 +15%；客人數與營業額目標同步提高 */
+export function questReward(base: number, branchCount: number): number {
+  return Math.round((base * (1 + Math.max(0, branchCount - 1) * 0.15)) / 100) * 100;
+}
+export function questTarget(id: string, base: number, branchCount: number): number {
+  const extra = Math.max(0, branchCount - 1);
+  return id === "customers" ? Math.min(60, base + extra * 2)
+    : id === "sales" ? Math.min(150000, base + extra * 5000) : base;
 }
 
 // ---------------------------------------------------------------- 補貨
@@ -123,13 +164,20 @@ export function openCostMultiplier(ownedBranches: number): number {
 }
 // ---------------------------------------------------------------- 三星分店
 export interface BranchStars { revenue: boolean; service: boolean; feature: boolean; total: number }
+/** 三星條件隨公司規模提高；revenue = 一致營收標準的倍數 */
+export function starNeeds(branchCount: number): { revenue: number; performance: number; renovation: number } {
+  const extra = Math.max(0, branchCount - 1);
+  return { revenue: 1 + extra * 0.02, performance: Math.min(84, Math.round(78 + extra * 0.15)),
+    renovation: branchCount >= 30 ? 5 : branchCount >= 15 ? 4 : 3 };
+}
 export function branchStars(input: {
   revenueProgress: number; avgPerformance: number; fullCoverage: boolean;
-  renovation: number; hasCampaign: boolean;
+  renovation: number; hasCampaign: boolean; branchCount: number;
 }): BranchStars {
-  const revenue = input.revenueProgress >= 1;
-  const service = input.avgPerformance >= 78 && input.fullCoverage;
-  const feature = input.renovation >= 3 && input.hasCampaign;
+  const need = starNeeds(input.branchCount);
+  const revenue = input.revenueProgress >= need.revenue;
+  const service = input.avgPerformance >= need.performance && input.fullCoverage;
+  const feature = input.renovation >= need.renovation && input.hasCampaign;
   return { revenue, service, feature, total: Number(revenue) + Number(service) + Number(feature) };
 }
 
@@ -177,12 +225,20 @@ export function panelLock(panel: string, s: ChapterInput): string | null {
 
 // ---------------------------------------------------------------- 財務重整
 export interface RescueOption { id: "rush" | "clearance" | "cut"; title: string; gain: number; cost: string }
-export function rescueOptions(debt: number, stockValue: number): RescueOption[] {
+/** 方案的代價集中寫在這裡，畫面說明與實際執行用同一份 */
+export const RESCUE = {
+  rush: { energy: 40, satisfaction: 12, traffic: 0.7 },
+  clearance: { price: 0.5 },
+  cut: { mood: 30, skill: 5 },
+} as const;
+export function rescueOptions(debt: number, stockCost: number): RescueOption[] {
   const d = Math.max(0, debt);
   return [
-    { id: "rush", title: "接緊急大訂單", gain: Math.round(d * 0.6 + 30000), cost: "本店員工體力 −30、滿意度 −8" },
-    { id: "clearance", title: "清倉換現金", gain: Math.round(stockValue), cost: "全部商品庫存減半，以成本七折賣出" },
-    { id: "cut", title: "縮減總部開支", gain: Math.round(d * 0.4 + 20000), cost: "總部員工心情 −20、能力 −3" },
+    { id: "rush", title: "接緊急大訂單", gain: Math.round(d * 0.5 + 10000),
+      cost: `本店員工體力 −${RESCUE.rush.energy}、滿意度 −${RESCUE.rush.satisfaction}，今天客流 −30%` },
+    { id: "clearance", title: "清倉換現金", gain: Math.round(stockCost * RESCUE.clearance.price), cost: "全部商品庫存減半，以成本五折賣出" },
+    { id: "cut", title: "縮減總部開支", gain: Math.round(d * 0.3 + 10000),
+      cost: `總部員工心情 −${RESCUE.cut.mood}、能力 −${RESCUE.cut.skill}` },
   ];
 }
 
@@ -202,9 +258,11 @@ export interface TodayStats {
   jobs: Record<string, number>; solved: BottleneckId[];
   promoCost: number; // 今天到目前為止累計的本店在地宣傳費
   stay: Record<string, number>; // 今天在各分店待了幾個遊戲分鐘
+  soldOut: number; // 想買的東西賣完而離開的客人
+  traffic: number; // 今天的客流倍率（趕緊急訂單時會變少）
 }
 export const emptyToday = (): TodayStats =>
-  ({ customers: 0, sales: 0, converted: 0, cash: 0, lost: 0, jobs: {}, solved: [], promoCost: 0, stay: {} });
+  ({ customers: 0, sales: 0, converted: 0, cash: 0, lost: 0, jobs: {}, solved: [], promoCost: 0, stay: {}, soldOut: 0, traffic: 1 });
 
 export interface DayStamp { day: number; totalSales: number; totalCustomers: number; pendingProfit: number }
 const dayKey = (slot: string) => `gdragon-furniture-day-v1:${slot}`;
@@ -243,6 +301,7 @@ export function loadDayProgress(slot: string, stamp: DayStamp): { clock: number;
     converted: Math.max(0, Math.trunc(num(t.converted))), cash: Math.max(0, num(t.cash)),
     lost: Math.max(0, Math.trunc(num(t.lost))), jobs,
     promoCost: Math.max(0, num(t.promoCost)), stay: counts(t.stay),
+    soldOut: Math.max(0, Math.trunc(num(t.soldOut))), traffic: clamp(num(t.traffic, 1), 0.3, 1),
     solved: Array.isArray(t.solved) ? ids.filter((id) => (t.solved as unknown[]).includes(id)) : [],
   } };
 }

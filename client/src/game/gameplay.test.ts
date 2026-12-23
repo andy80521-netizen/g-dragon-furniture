@@ -2,6 +2,7 @@ import { beforeEach, expect, test } from "bun:test";
 import {
   bestBranchPrice, branchPriceFactor, checkoutFactor, clearLimits, limitLeft, restockTarget, useLimit, effectiveGrowth, emptyToday, findBottleneck,
   loadDayProgress, openCostMultiplier, panelLock, priceTraffic, PRICE_TICKET,
+  LISTING, companyCostScale, mediaCost, questReward, questTarget, renovationCost, starNeeds, branchStars, stockFactor,
   promoLift, rescueOptions, rollChallenge, saveDayProgress, seasonOf,
 } from "./gameplay";
 
@@ -84,4 +85,28 @@ test("每週挑戰只跟自己比，換週才結算，獎章不重複給", () =>
 });
 test("財務重整三個方案都能增加資金", () => {
   for (const o of rescueOptions(100000, 5000)) expect(o.gain).toBeGreaterThan(0);
+});
+test("缺貨時六成客人離開，全部賣完就沒有成交", () => {
+  expect(stockFactor(1)).toBe(1); expect(stockFactor(0.5)).toBeCloseTo(0.7); expect(stockFactor(0)).toBe(0);
+});
+test("規模越大費用、獎勵與目標越高；只有一間店時與原價相同", () => {
+  expect(companyCostScale(1)).toBe(1); expect(mediaCost(12000, 1)).toBe(12000); expect(renovationCost(0, 1)).toBe(20000);
+  expect(renovationCost(4, 50)).toBeGreaterThan(renovationCost(4, 8));
+  expect(questReward(2400, 1)).toBe(2400); expect(questReward(2400, 8)).toBeGreaterThan(2400);
+  expect(questTarget("customers", 12, 1)).toBe(12); expect(questTarget("customers", 12, 50)).toBe(60);
+  expect(questTarget("rating", 2, 50)).toBe(2);
+});
+test("三星條件隨規模提高但做得到", () => {
+  const s = { revenueProgress: 1, avgPerformance: 78, fullCoverage: true, renovation: 3, hasCampaign: true };
+  expect(branchStars({ ...s, branchCount: 1 }).total).toBe(3); expect(branchStars({ ...s, branchCount: 50 }).total).toBe(0);
+  expect(starNeeds(50).performance).toBeLessThanOrEqual(84); expect(starNeeds(50).renovation).toBe(5);
+});
+test("上櫃上市募資高於費用；重整方案補不滿全部負債", () => {
+  for (const x of [LISTING.otc, LISTING.listed]) expect(x.raise).toBeGreaterThan(x.fee);
+  for (const o of rescueOptions(500000, 0)) expect(o.gain).toBeLessThan(500000);
+});
+test("趕緊急訂單的客流減少，當天重開遊戲仍有效", () => {
+  const stamp = { day: 9, totalSales: 1, totalCustomers: 1, pendingProfit: 0 };
+  saveDayProgress("hu", stamp, 700, { ...emptyToday(), traffic: 0.7, soldOut: 4 });
+  expect(loadDayProgress("hu", stamp)?.today.traffic).toBe(0.7); expect(loadDayProgress("hu", stamp)?.today.soldOut).toBe(4);
 });
