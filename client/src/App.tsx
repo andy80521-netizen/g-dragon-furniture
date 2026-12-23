@@ -40,7 +40,7 @@ import {
   type StrategyOption, type Suggestion, type WeeklyStaffingLine,
 } from "./game/dashboard";
 import {
-  CHALLENGE_LABEL, FESTIVAL_TRAFFIC, GROUP_HIRE_FEE, ONSITE_GROWTH, PRICE_LABELS, PRICE_TICKET,
+  CHALLENGE_LABEL, LIMITS, addWeekCash, confirmDayProgress, weekCash, MAX_ARRIVALS, clearLimits, restockTarget, useLimit as takeLimit, FESTIVAL_TRAFFIC, GROUP_HIRE_FEE, ONSITE_GROWTH, PRICE_LABELS, PRICE_TICKET,
   bottleneckLosses, bestBranchPrice, branchPriceFactor, branchStars, brandQuality, challengeProgress,
   checkoutCapacity, checkoutFactor, effectiveGrowth, emptyToday, findBottleneck, jobRewardScale,
   loadChallenge, loadDayProgress, localPromoCost,
@@ -113,7 +113,7 @@ interface WeeklyStaffingReport {
   lines: WeeklyStaffingLine[];
 }
 // 人事考勤控管每週定期分析（結算日產出）：低考勤人數、週薪成本與
-// 建議解除職務名單，保留最近 4 週，在「員工培訓管理」考勤控管查看，
+// 建議解除職務名單，保留最近 4 週，在「員工集中管理」考勤控管查看，
 // 可多選一鍵解除職務並開除，嚴格控管不必要的人事支出。
 interface AttendanceReport {
   week: number;
@@ -937,6 +937,8 @@ function serializeGameState(state: GameState): string | null {
   }
 }
 
+/** 20:15 停止進客，讓店裡的人在 21:00 前買完 */
+const LAST_ENTRY = 20 * 60 + 15;
 const dayStampOf = (g: GameState): DayStamp => ({
   day: g.day, totalSales: g.totalSales, totalCustomers: g.totalCustomers,
   pendingProfit: g.weekly.pendingProfit,
@@ -1150,9 +1152,11 @@ export function App() {
   const lastTickMsRef = useRef(Date.now());
   // 光影預覽只改畫面，不動時鐘與天氣（ticks = 關閉面板後還要顯示幾個 tick）
   const previewRef = useRef<{ hour?: number; weather?: WeatherKind; ticks: number } | null>(null);
-  const solvingRef = useRef<{ shift: string; checkout: number | null; stock: number | null }>(
+  const solvingRef = useRef<{ shift: string; /* 分店＋班別 */ checkout: number | null; stock: number | null }>(
     { shift: "", checkout: null, stock: null });
   const challengeRef = useRef<ChallengeState | null>(null);
+  const [closedDay, setClosedDay] = useState(false);
+  const [rescue, setRescue] = useState<RescueOption[] | null>(null);
   const [bottleneckOpen, setBottleneckOpen] = useState(false);
   const [confirmAction, setConfirmAction] = useState<null | { title: string; body: string; onYes: () => void }>(null);
   const startedRef = useRef(false);
@@ -1197,7 +1201,7 @@ export function App() {
     sales: number; customers: number; wages: number; branchIncome: number; factoryOutput: number; profit: number;
     hqOutput: number; hqOpsCost: number;
     weeklySettled: boolean; weeklyProfit: number; weeklyPayroll: number; weeklyBenefits: number; weeklyOps: number; nextSettlementDay: number;
-    weeklyReportHeadline: string; liveCash: number; rescue: RescueOption[] | null;
+    weeklyReportHeadline: string; liveCash: number; stillBrowsing: number;
   }>(null);
   const [role, setRole] = useState<RoleId>("boss"); // 開始遊戲的原角色就是 G-Dragon 老闆本人
   const [task, setTask] = useState<RoleTaskDef | null>(null);
@@ -1375,6 +1379,7 @@ export function App() {
           try {
             const r = await api.saveGame({ slot, stateJson });
             savedVersionRef.current = versionAtSave;
+            if (!guestRef.current) confirmDayProgress(slot, stamp);
             if (dirtyVersionRef.current === versionAtSave) dirtyRef.current = false;
             setSavedAt(new Date(r.updatedAt).toLocaleTimeString("zh-TW", { hour: "2-digit", minute: "2-digit" }));
           } catch (error) {
@@ -1674,7 +1679,7 @@ export function App() {
     ];
     const base = baseParts.reduce((a, x) => a + x.value, 0);
     const mult = factors.reduce((a, f) => a * f.mult, 1);
-    const value = Math.min(30, base * mult);
+    const value = Math.min(MAX_ARRIVALS, base * mult);
     // 成交率估算（與客人結帳判定同一公式）：客流進來後能不能成交，
     // 受值班覆蓋、庫存、展示升級、滿意度與災害影響。
     const hour = clockRef.current / 60;
@@ -1687,14 +1692,16 @@ export function App() {
     const stockRatio = INITIAL_PRODUCTS.filter((pr) => (g.stock[pr.id] ?? 0) > 0).length / INITIAL_PRODUCTS.length;
     const utilityPenalty = (effectsRef.current.powerUntil > now ? 0.18 : 0)
       + (effectsRef.current.typhoonUntil > now ? 0.1 : 0);
-    const conversion = Math.min(0.92,
-      0.42 + coverage * 0.22 + (g.upgrades.showroom ?? 0) * 0.035 +
-      g.satisfaction / 600 + stockRatio * 0.1 - utilityPenalty);
+    const conversionAt = (cover: number, stocked: number) => Math.min(0.92,
+      0.42 + cover * 0.22 + (g.upgrades.showroom ?? 0) * 0.035 +
+      g.satisfaction / 600 + stocked * 0.1 - utilityPenalty);
+    const conversion = conversionAt(coverage, stockRatio);
     const cashiers = g.staff.filter((st) =>
       st.branchId === g.branchId && st.shift === period && st.role === "cashier").length;
     const capacity = checkoutCapacity(cashiers, g.upgrades.selfcheckout ?? 0);
     const checkout = checkoutFactor(value, conversion, capacity);
-    const flowInput = { arrivals: value, conversion, capacity, stockRatio, coverage };
+    const flowInput = { arrivals: value, conversion, capacity, stockRatio,
+      conversionStocked: conversionAt(coverage, 1), conversionStaffed: conversionAt(Math.max(coverage, 1.1), stockRatio) };
     return {
       cashiers, capacity, checkout, period,
       losses: bottleneckLosses(flowInput), bottleneck: findBottleneck(flowInput),
@@ -1708,7 +1715,7 @@ export function App() {
   }, []);
   const footfall = useCallback(() => footfallBreakdown().value, [footfallBreakdown]);
   // 輪到櫃檯的客人結帳。每一筆都來自店裡真的在排隊的客人。
-  const sellOne = (): { converted: boolean; amount: number; productName: string } => {
+  const sellOne = (tier: number): { converted: boolean; amount: number; productName: string } => {
     const g = gameRef.current;
     const none = { converted: false, amount: 0, productName: "" };
     const available = INITIAL_PRODUCTS.filter((p) => (g.stock[p.id] ?? 0) > 0);
@@ -1722,7 +1729,7 @@ export function App() {
       if (roll <= 0) { product = available[i]!; break; }
     }
     const qty = Math.min(g.stock[product.id] ?? 0, Math.random() < 0.22 ? 2 : 1);
-    const ticket = PRICE_TICKET[(g.branchSettings[g.branchId]?.price ?? 1) as 0 | 1 | 2] ?? 1;
+    const ticket = PRICE_TICKET[tier as 0 | 1 | 2] ?? 1;
     const amount = Math.round(product.price * qty * ticket * (1 + (g.upgrades.variety ?? 0) * 0.06));
     g.stock[product.id] = Math.max(0, (g.stock[product.id] ?? 0) - qty);
     bookStoreRevenue(amount);
@@ -2051,6 +2058,7 @@ export function App() {
       onThiefCaught: () => thiefAutoRef.current?.(true),
       onThiefEscaped: () => thiefAutoRef.current?.(false),
       onCustomerEnter: () => {
+        const tier = gameRef.current.branchSettings[gameRef.current.branchId]?.price ?? 1;
         todayRef.current.customers += 1;
         gameRef.current.totalCustomers += 1;
         // 客人推門進店：迎賓鈴（節流，避免連續吵雜）
@@ -2059,9 +2067,10 @@ export function App() {
           lastDoorChimeRef.current = nowMs;
           gameAudio.sfx("doorChime");
         }
+        return tier; // 以進店時看到的售價結帳，中途改價不影響已進店的人
       },
       wantsToBuy: () => Math.random() < footfallBreakdown().conversion,
-      requestSale: () => sellOneRef.current(),
+      requestSale: (tier) => sellOneRef.current(tier),
       onCustomerGaveUp: () => { todayRef.current.lost += 1; },
       });
     } catch {
@@ -2080,13 +2089,13 @@ export function App() {
   // 場景只以低幀率畫背景（見 scene.ts），關閉覆蓋層自動恢復。
   useEffect(() => {
     const stopped = paused || !started || panel !== null || showHelp || daySummary !== null || incident !== null
-      || bottleneckOpen || confirmAction !== null || mystery?.phase === "report";
+      || bottleneckOpen || confirmAction !== null || mystery?.phase === "report" || rescue !== null || closedDay;
     sceneRef.current?.setPaused(
       paused || !started || panel !== null || workstation !== null
       || experience !== null || showHelp || daySummary !== null || incident !== null
-      || bottleneckOpen || confirmAction !== null || mystery?.phase === "report",
+      || bottleneckOpen || confirmAction !== null || mystery?.phase === "report" || rescue !== null || closedDay,
       !stopped);
-  }, [paused, started, panel, workstation, experience, showHelp, daySummary, incident, bottleneckOpen, confirmAction, mystery]);
+  }, [paused, started, panel, workstation, experience, showHelp, daySummary, incident, bottleneckOpen, confirmAction, mystery, rescue, closedDay]);
 
   // Every panel page starts at the top: the shared scroll container kept
   // the menu's scroll position, so e.g. the promo manager opened halfway
@@ -2229,6 +2238,11 @@ export function App() {
       }
       const utilityPenalty = (eff.powerUntil > nowMs ? 14 : 0) + (eff.waterUntil > nowMs ? 8 : 0)
         + (eff.typhoonUntil > nowMs ? 6 : 0);
+      // 在地宣傳費依實際開啟的時間累計，打烊前關掉也要付已經用掉的部分；
+      // 今天待最久的分店，收入以現場實際銷售為準。
+      const spent = todayRef.current;
+      spent.stay[g.branchId] = (spent.stay[g.branchId] ?? 0) + 1;
+      if (g.branchSettings[g.branchId]?.promo) spent.promoCost += promoCostRef.current(g.branchId) / 720;
       const flowNow = footfallBreakdown();
       // 開幾條收銀線＝收銀員＋自助結帳機；總結帳速度由結帳能力決定。
       const lanes = Math.max(1, Math.min(6, flowNow.cashiers + (g.upgrades.selfcheckout ?? 0)));
@@ -2239,6 +2253,7 @@ export function App() {
         (g.upgrades.showroom ?? 0) * 2 + (g.upgrades.selfcheckout ?? 0) * 2 - utilityPenalty - queuePenalty;
       g.satisfaction += (Math.min(98, target) - g.satisfaction) * 0.02;
       sceneRef.current?.setFootfall(flowNow.value);
+      sceneRef.current?.setDoorsOpen(clockRef.current < LAST_ENTRY);
       if (tickCountRef.current % 20 === 0) {
         checkSolvedRef.current(flowNow);
         updateChallengeRef.current();
@@ -2322,6 +2337,7 @@ export function App() {
       }
       if (clockRef.current >= 21 * 60) {
         dayEndRef.current = true;
+        const stillBrowsing = sceneRef.current?.closeStore() ?? 0;
         sceneRef.current?.setPaused(true);
         gameAudio.stopMusic();
         gameAudio.setAmbience(zoneIdRef.current, weatherRef.current, false);
@@ -2363,11 +2379,14 @@ export function App() {
         }
         if (absentToday.size > 0 || lateToday >= 5) {
           const lowNow = g.staff.filter((st) => staffAttendance(st) < ATTENDANCE_LOW).length;
-          toast(`考勤結算：缺勤 ${absentToday.size} 人（當日不支薪）・遲到 ${lateToday} 人・早退 ${earlyToday} 人；低考勤共 ${lowNow} 人，到「員工培訓管理」考勤控管多選處理。`);
+          toast(`考勤結算：缺勤 ${absentToday.size} 人（當日不支薪）・遲到 ${lateToday} 人・早退 ${earlyToday} 人；低考勤共 ${lowNow} 人，到「員工集中管理」考勤控管多選處理。`);
         }
         const wages = g.staff.reduce((a, st) =>
           a + (absentToday.has(st.id) ? 0 : staffDailyWageCost(st, g.day)), 0);
-        const branchIncome = BRANCHES.filter((b) => b.id !== g.branchId && g.branches.includes(b.id))
+        // 今天待最久的分店由玩家現場經營，其餘分店才算分店收入。
+        const homeBranch = Object.entries(todayRef.current.stay)
+          .filter(([id]) => g.branches.includes(id)).sort((a, b) => b[1] - a[1])[0]?.[0] ?? g.branchId;
+        const branchIncome = BRANCHES.filter((b) => b.id !== homeBranch && g.branches.includes(b.id))
           .reduce((a, b) => a + branchGrossIncome(b.id), 0);
         // 投稿客製設計進度：審核中 -> 製作中 -> 已完成（完成收尾款）
         let customIncome = 0;
@@ -2378,7 +2397,7 @@ export function App() {
         if (customIncome > 0) toast(`客製化投稿設計完成，收到尾款 ${fmt(customIncome)}！`);
         // 工廠五部門產出（只在台北獨立棟）：能力越高產值與補貨越多
         const factoryStaff = g.staff.filter((st) => st.branchId === "taipei-factory");
-        const factoryOutput = Math.round(factoryStaff.reduce((a, st) => a + (st.skill ?? 70), 0) * 14);
+        const factoryOutput = Math.round(factoryStaff.filter((st) => st.shift !== "off").reduce((a, st) => a + (st.skill ?? 70), 0) * 14);
         // 總部混搭制產值與運營成本：八部門每部門 6 人，研發／設計
         // Google 扁平小隊、其餘 Apple 功能型，產值依部門係數與能力
         // 計算；運營成本 = 每人每日辦公室／IT／茶水＋部門固定成本，
@@ -2389,13 +2408,15 @@ export function App() {
         const hqOpsCost = HQ_DEPARTMENTS.reduce((a, dept) =>
           a + hqDeptOpsCostPerDay(dept, hqStaff.filter((st) => st.dept === dept.name).length), 0);
         // 本店在地宣傳每日成本（其他分店已含在 branchGrossIncome 內）
-        const herePromoCost = branchPromoCost(g.branchId);
+        const herePromoCost = Math.round(todayRef.current.promoCost);
         // 現場營業額每日入帳：把今天的現場收入從待結算轉成現金。以前
         // 累積的待結算金額不動，下次每週結算照發。
         const liveCash = Math.max(0, Math.min(todayRef.current.cash, g.weekly.pendingProfit));
         g.weekly.pendingProfit -= liveCash;
         g.money += liveCash;
         todayRef.current.cash = 0;
+        const cashSlot = guestRef.current ? null : activeSlotRef.current;
+        if (cashSlot) addWeekCash(cashSlot, g.day, liveCash);
         const restockPool = INITIAL_PRODUCTS.filter((pr) => (g.stock[pr.id] ?? 0) < 12);
         for (let i = 0; i < Math.min(6, restockPool.length); i++) {
           const pr = restockPool[Math.floor(Math.random() * restockPool.length)]!;
@@ -2423,7 +2444,7 @@ export function App() {
           weeklyBenefits = benefitWeeklyCost(g.benefits);
           let bonusPool = 0;
           // 判斷本週盈虧時，要加回已經每日入帳的現場營業額。
-          const weekTotal = weeklyProfit + g.weekly.weekRevenue;
+          const weekTotal = weeklyProfit + (cashSlot ? weekCash(cashSlot, g.day) : liveCash);
           if ((g.benefits.bonus ?? 0) > 0 && weekTotal > weeklyPayroll) {
             bonusPool = Math.round((weekTotal - weeklyPayroll) * 0.04 * (g.benefits.bonus ?? 0));
             const excellent = [...g.staff].sort((a, b) => staffPerformance(b) - staffPerformance(a)).slice(0, 10);
@@ -2480,7 +2501,7 @@ export function App() {
           };
           g.attendanceReports = [attReport,
             ...(g.attendanceReports ?? []).filter((r) => r.week !== attReport.week)].slice(0, 4);
-          toast(`考勤定期分析（第 ${attReport.week} 週）：${attReport.headline}。到「員工培訓管理」考勤控管多選一鍵解除職務並開除。`);
+          toast(`考勤定期分析（第 ${attReport.week} 週）：${attReport.headline}。到「員工集中管理」考勤控管多選一鍵解除職務並開除。`);
         }
         setDaySummary({
           sales: todayRef.current.sales, customers: todayRef.current.customers,
@@ -2489,17 +2510,15 @@ export function App() {
           hqOutput, hqOpsCost,
           weeklySettled: isSettlementDay, weeklyProfit, weeklyPayroll, weeklyBenefits, weeklyOps,
           nextSettlementDay: g.day + ((7 - (g.day % 7)) % 7 || 7),
-          weeklyReportHeadline, liveCash,
-          rescue: isSettlementDay && g.money < 0
-            ? rescueOptions(-g.money, INITIAL_PRODUCTS.reduce((a, p) =>
-                a + Math.floor((g.stock[p.id] ?? 0) / 2) * p.cost * 0.7, 0))
-            : null,
+          weeklyReportHeadline, liveCash, stillBrowsing,
         });
         if (isSettlementDay && g.money < 0) {
           g.pr.reputation = Math.max(0, g.pr.reputation - 4);
-          toast("本週結算後資金為負，公司進入重整週：請在結算視窗選一個方案，聲譽 -4。");
+          toast("本週結算後資金為負，公司進入重整週：聲譽 -4，開店前可以選一個重整方案。");
         }
         saveSoon();
+        // 打烊結算是最重要的一次存檔，不等 2.5 秒；訪客模式一樣不自動存。
+        if (!guestRef.current) void requestSaveNow();
       }
       // Autosave about once a minute while playing, so progress is stored
       // even during quiet stretches with no purchases or panel actions.
@@ -2509,7 +2528,7 @@ export function App() {
       if (tickCountRef.current % 4 === 0 || dayEndRef.current) bump();
     }, 500);
     return () => window.clearInterval(timer);
-  }, [bump, footfall, staffModes, toast, saveSoon, endRest, scheduleRestRotation, restRoomCount]);
+  }, [bump, footfall, staffModes, toast, saveSoon, requestSaveNow, endRest, scheduleRestRotation, restRoomCount]);
 
   const startGame = (fresh: boolean, slot: SaveSlot) => {
     if (fresh) {
@@ -2517,6 +2536,7 @@ export function App() {
       clockRef.current = 9 * 60;
       todayRef.current = emptyToday();
       sceneRef.current?.clearCustomers();
+      if (!guestRef.current) clearLimits(slot);
       clearRestState();
       effectsRef.current = { powerUntil: 0, waterUntil: 0, typhoonUntil: 0 };
       sceneRef.current?.setUtilityState({ powerOut: false, waterOut: false, typhoon: false });
@@ -2562,9 +2582,13 @@ export function App() {
       : guestRef.current
         ? `【暫時測試遊玩】你正在玩 ${SLOT_LABEL[slot]} 的存檔：不會自動存檔；想保存時到「經營總覽」按手動存檔，會先詢問確認再存。${curBranch.city}店播放${startAudio.genre}，泡泡中文、發音${startAudio.languageName}。`
         : `【${SLOT_LABEL[slot]} 的存檔】你是 G-Dragon 老闆本人，開店了！${curBranch.city}店播放${startAudio.genre}，泡泡中文、發音${startAudio.languageName}。拖動畫面轉頭、搖桿走動，靠近商品按「體驗」。`);
-    // 今天已經打烊結算過（結算後離開遊戲）：直接接到下一天，不重複結算。
-    if (gameRef.current.dailyReports.some((rep) => rep.day === gameRef.current.day)) nextDay();
     challengeRef.current = guestRef.current ? null : loadChallenge(slot);
+    // 今天已經打烊結算過（結算後離開遊戲）：不重玩、不重複結算，等玩家
+    // 按下「開始下一天」才前進，不會一載入就自己改動進度。
+    if (gameRef.current.dailyReports.some((rep) => rep.day === gameRef.current.day)) {
+      dayEndRef.current = true;
+      setClosedDay(true);
+    }
     updateChallengeRef.current();
     bump();
   };
@@ -2746,6 +2770,7 @@ export function App() {
   };
 
   const nextDay = () => {
+    setClosedDay(false);
     const g = gameRef.current;
     g.day += 1;
     clockRef.current = 9 * 60;
@@ -2778,7 +2803,7 @@ export function App() {
     if (pendingCount < 5) {
       const n = 1 + Math.floor(Math.random() * 3);
       for (let i = 0; i < n; i++) generateStaffRequest();
-      if (n > 0) toast(`有 ${n} 位員工想找店長面談（薪資／休假／調職），到「員工培訓管理」處理。`);
+      if (n > 0) toast(`有 ${n} 位員工想找店長面談（薪資／休假／調職），到「員工集中管理」處理。`);
     }
     setDaySummary(null);
     const branch = BRANCHES.find((b) => b.id === g.branchId) ?? BRANCHES[0]!;
@@ -2793,6 +2818,10 @@ export function App() {
     gameAudio.setAmbience(zoneIdRef.current, weatherRef.current, true);
     gameAudio.sfx("doorChime");
     window.setTimeout(() => gameAudio.speakRandom(g.branchId, "staff", true), 600);
+    // 昨天剛週結算而且資金為負：開店前先選重整方案。重新載入也會走到這裡。
+    if (g.money < 0 && g.weekly.lastSettledDay === g.day - 1)
+      setRescue(rescueOptions(-g.money, INITIAL_PRODUCTS.reduce((a, p) =>
+        a + Math.floor((g.stock[p.id] ?? 0) / 2) * p.cost * 0.7, 0)));
     const seasonToday = seasonOf(g.day);
     if (seasonToday.dayInSeason === 1)
       toast(`新的一季：${seasonToday.season.name}！${seasonToday.season.tip}第 22 天起是城市活動週，客流 +15%。`);
@@ -2986,7 +3015,7 @@ export function App() {
       g2.quests.counts.experience += 1;
       g2.satisfaction = Math.min(100, g2.satisfaction + (result.grade === "S" || result.grade === "A" ? 2 : 1));
       addXp(Math.round(((currentTask?.xp ?? 10) + result.score / 8) * Math.max(0.35, repeat)));
-      toast(`職位體驗完成（${result.grade} 級 ${result.score} 分）：${workstation?.taskTitle ?? "工作站任務"}，獎勵 ${fmt(reward)}${growth > 0 ? `・本店成長 +${growth}，其他分店也學到做法` : ""}。${doneToday >= 1 ? "同職位今天重複做，效果會遞減，換個職位更划算。" : ""}`);
+      toast(`職位體驗完成（${result.grade} 級 ${result.score} 分）：${workstation?.taskTitle ?? "工作站任務"}，獎勵 ${fmt(reward)}${growth > 0 ? `・本店成長 +${growth}${g2.branches.length > 1 ? "，其他分店也學到做法" : ""}` : ""}。${doneToday >= 1 ? "同職位今天重複做，效果會遞減，換個職位更划算。" : ""}`);
       const pool = ROLE_TASKS.filter((t) => t.role === result.role && t.title !== currentTask?.title);
       const next = pool[Math.floor(Math.random() * pool.length)] ?? currentTask;
       if (next) {
@@ -3428,6 +3457,10 @@ export function App() {
       saveSoon(); bump();
     },
     onInviteMeeting: (id?: number) => {
+      if (!takeLimit(limitSlot(), "meeting", gameRef.current.day)) {
+        toast(`今天已主動約談 ${LIMITS.meeting.max} 位員工，明天再約；員工自己提出的面談不受影響。`);
+        return;
+      }
       const req = generateStaffRequest(id);
       if (!req) { toast("目前沒有可面談的員工（可能都已提出請求）。"); return; }
       toast(`${req.staffName} 來找店長面談：${req.type === "salary" ? "薪資" : req.type === "leave" ? "休假" : req.type === "transfer" ? "調職" : req.type === "promotion" ? "升職" : "培訓"}請求已列在上方，請批准或婉拒。`);
@@ -3640,8 +3673,13 @@ export function App() {
     beep(1047, 0.2, "triangle", 0.06);
     saveSoon(); bump();
   };
+  const limitSlot = (): string => activeSlotRef.current ?? "guest";
   const issueShares = () => {
     const g2 = gameRef.current;
+    if (!takeLimit(limitSlot(), "issue", g2.day)) {
+      toast(`增發股份每 ${LIMITS.issue.days} 天只能一次，投資人需要時間消化新股。`);
+      return;
+    }
     const shares = 20000;
     const raised = Math.round(shares * g2.company.sharePrice * 0.92);
     g2.company.sharesOutstanding += shares;
@@ -3722,6 +3760,13 @@ export function App() {
           && g.staff.filter((x) => x.branchId === "taipei-hq" && x.dept === d.name).length < HQ_STAFF_PER_DEPT)
         ?? HQ_DEPARTMENTS.find((d) => g.staff.filter((x) => x.branchId === "taipei-hq" && x.dept === d.name).length < HQ_STAFF_PER_DEPT)
       : undefined;
+    // 新人排到這個職位比較缺人的那一班；一樣缺時先補現在這一班。
+    const roleCount = (shift: Shift) => g.staff.filter((x) =>
+      x.branchId === staffBranchId && x.role === interviewRole && x.shift === shift).length;
+    const roleGap = roleCount("morning") - roleCount("evening");
+    const hireShift: Shift = roleGap !== 0 ? (roleGap < 0 ? "morning" : "evening")
+      : interviewRole === "cashier" ? (clockRef.current < 15 * 60 ? "morning" : "evening")
+        : morningCount <= eveningCount ? "morning" : "evening";
     const hire: Staff = {
       id: nextStaffId(g.staff),
       branchId: staffBranchId,
@@ -3735,7 +3780,7 @@ export function App() {
         ? (hqDept?.id === "service"
             && g.staff.filter((x) => x.branchId === "taipei-hq" && x.dept === "客服部" && x.shift === "office").length >= 3
             ? "serviceLate" : "office")
-        : morningCount <= eveningCount ? "morning" : "evening",
+        : hireShift,
       energy: 92,
       mood: 72 + Math.round(c.teamwork / 5),
       skill: c.desiredRole === interviewRole ? c.skill : Math.max(35, c.skill - 14),
@@ -3904,7 +3949,8 @@ export function App() {
   // （每種瓶頸每天一次；換班或客人自然變少不算）。
   const checkSolved = (flow: ReturnType<typeof footfallBreakdown>): void => {
     const track = solvingRef.current;
-    if (track.shift !== flow.period) solvingRef.current = { shift: flow.period, checkout: null, stock: null };
+    const at = `${gameRef.current.branchId}:${flow.period}`;
+    if (track.shift !== at) solvingRef.current = { shift: at, checkout: null, stock: null };
     const t = solvingRef.current;
     const reward = (id: BottleneckId, label: string) => {
       if (todayRef.current.solved.includes(id)) return;
@@ -3920,8 +3966,8 @@ export function App() {
       if (flow.capacity > t.checkout) reward("checkout", "結帳不再大排長龍");
       t.checkout = null;
     }
-    if (flow.losses.stock >= 0.08) t.stock = Math.min(t.stock ?? 1, flow.stockRatio);
-    else if (t.stock !== null && flow.losses.stock < 0.03) {
+    if (flow.losses.stock >= 0.04) t.stock = Math.min(t.stock ?? 1, flow.stockRatio);
+    else if (t.stock !== null && flow.losses.stock < 0.02) {
       reward("stock", "商品補齊了");
       t.stock = null;
     }
@@ -4001,6 +4047,8 @@ export function App() {
   const branchPotentialGross = useCallback((id: string): number =>
     branchPotentialBase(id) * (1 + starsOf(id).total * 0.02), [branchPotentialBase, starsOf]);
   const promoCostQuote = (id: string): number => localPromoCost(branchPotentialGross(id));
+  const promoCostRef = useRef(promoCostQuote);
+  promoCostRef.current = promoCostQuote;
   const branchPromoCost = (id: string): number => branchSetting(id).promo ? promoCostQuote(id) : 0;
   /** 依目前人手，開啟在地宣傳每天多賺（負數 = 倒賠） */
   const promoNetGain = (id: string): number => {
@@ -4040,6 +4088,7 @@ export function App() {
   const visitBranch = (id: string) => {
     const b = BRANCHES.find((x) => x.id === id);
     if (!b || !gameRef.current.branches.includes(id)) return;
+    if (gameRef.current.branchId !== id) sceneRef.current?.clearCustomers();
     gameRef.current.branchId = id;
     sceneRef.current?.setBranchTheme(branchThemeOf(b));
     weatherRef.current = pickWeather(b);
@@ -4068,6 +4117,7 @@ export function App() {
     const g = gameRef.current;
     if (g.branchId !== "taipei") {
       const b = BRANCHES.find((v) => v.id === "taipei")!;
+      sceneRef.current?.clearCustomers();
       g.branchId = "taipei";
       sceneRef.current?.setBranchTheme(branchThemeOf(b));
       weatherRef.current = pickWeather(b);
@@ -4226,7 +4276,7 @@ export function App() {
     const growthAdvice = growthAction === "staffing"
       ? "依建議編排人事（成長 +0.5 點）"
       : growthAction === "promo"
-        ? "增加宣傳：開啟在地宣傳（成長 +0.75 點）"
+        ? "增加宣傳：開啟在地宣傳（人手足夠時每天成長最多 +0.25 點）"
         : growthAction === "renovation"
           ? `裝潢升級 Lv.${setting.renovation + 1}（成長 +2.5 點）`
           : growthAction === "endorsement"
@@ -4339,7 +4389,7 @@ export function App() {
     updateBranchSetting(id, { staff: plan.recommendedRoster });
     // 聽數據規劃師建議重新編排＝玩家努力：每日一次成長 +0.5 點，
     // 推高該店營收潛力，朝一致標準前進（達標後仍無上限）。
-    const growthAwarded = awardBranchGrowth(id, 0.5, "planner");
+    const growthAwarded = changed ? awardBranchGrowth(id, 0.5, "planner") : 0;
     if (!quiet) {
       const afterWages = branchWages(id);
       toast(changed
@@ -4441,7 +4491,7 @@ export function App() {
       }
     }
     g.money += gain;
-    setDaySummary((d) => d ? { ...d, rescue: null } : d);
+    setRescue(null);
     toast(`重整方案「${opt.title}」完成，入帳 ${fmt(gain)}，目前資金 ${fmt(g.money)}。`);
     gameAudio.sfx("success");
     saveSoon(); bump();
@@ -4477,19 +4527,27 @@ export function App() {
     askGroupHire(delta > 0 ? Math.max(0, 2 - spare) : 0, `${cityOf(id)}店增加值班`,
       () => adjustBranchOnDuty(id, delta));
   };
-  // 一鍵補貨：全部商品補到 20 件；資金不足先補庫存最低的。
+  // 一鍵補貨：依熱賣程度補約三天份，不再把冷門高價品也囤到 20 件。
+  const restockPlan = (): { id: string; qty: number; cost: number }[] => {
+    const g = gameRef.current;
+    const flow = footfallBreakdown();
+    const units = Math.max(40, Math.min(flow.value * flow.conversion, flow.capacity) * 4.8 * 1.22);
+    const weight = (p: (typeof INITIAL_PRODUCTS)[number]) => p.popularity * (0.65 + (g.ratings[p.id] ?? 3) * 0.18)
+      * Math.pow(1200 / (p.price + 600), 0.55) * seasonDemand(p.zone, g.day);
+    const total = INITIAL_PRODUCTS.reduce((a, p) => a + weight(p), 0);
+    return INITIAL_PRODUCTS.map((p) => ({ id: p.id, cost: p.cost,
+      qty: Math.max(0, restockTarget(weight(p) / total, units) - (g.stock[p.id] ?? 0)) }))
+      .filter((x) => x.qty > 0).sort((a, b) => (g.stock[a.id] ?? 0) - (g.stock[b.id] ?? 0));
+  };
   const restockAll = (): void => {
     const g = gameRef.current;
-    const target = 20;
-    const need = INITIAL_PRODUCTS
-      .filter((pr) => (g.stock[pr.id] ?? 0) < target)
-      .sort((a, b) => (g.stock[a.id] ?? 0) - (g.stock[b.id] ?? 0));
-    if (!need.length) { toast("庫存充足，全部商品都已達 20 件。"); return; }
+    const need = restockPlan();
+    if (!need.length) { toast("庫存足夠賣約三天，不需要補貨。"); return; }
     let spent = 0;
     let items = 0;
     let qtyTotal = 0;
     for (const pr of need) {
-      const want = target - (g.stock[pr.id] ?? 0);
+      const want = pr.qty;
       const afford = pr.cost > 0 ? Math.floor(g.money / pr.cost) : want;
       const qty = Math.min(want, Math.max(0, afford));
       if (qty <= 0) continue;
@@ -4502,7 +4560,7 @@ export function App() {
     if (!items) { toast("資金不足，無法補貨。"); return; }
     toast(items < need.length
       ? `一鍵補貨（資金不足先補最低庫存）：${items}/${need.length} 項・共 ${qtyTotal} 件・花費 ${fmt(spent)}。`
-      : `一鍵補貨完成：${items} 項補到 20 件・共 ${qtyTotal} 件・花費 ${fmt(spent)}。`);
+      : `一鍵補貨完成：${items} 項備足約三天份・共 ${qtyTotal} 件・花費 ${fmt(spent)}。`);
     beep(880, 0.1, "sine", 0.04);
     saveSoon(); bump();
   };
@@ -4540,9 +4598,9 @@ export function App() {
     if (g.money < cost) { toast(`資金不足，${city}店裝潢升級需要 ${fmt(cost)}。`); return; }
     g.money -= cost;
     updateBranchSetting(id, { renovation: setting.renovation + 1 });
-    awardBranchGrowth(id, 2.5);
+    const grown = awardBranchGrowth(id, 2.5);
     sceneRef.current?.setFootfall(footfall());
-    toast(`${city}店裝潢升級 Lv.${setting.renovation + 1}・花費 ${fmt(cost)}・成長 +2.5 點。`);
+    toast(`${city}店裝潢升級 Lv.${setting.renovation + 1}・花費 ${fmt(cost)}${grown > 0 ? `・成長 +${Math.round(grown * 100) / 100} 點` : "・今天的成長點已滿"}。`);
     beep(784, 0.15, "triangle", 0.06);
     saveSoon(); bump();
   };
@@ -4564,7 +4622,6 @@ export function App() {
         return;
       case "promo": {
         updateBranchSetting(id, { promo: true });
-        awardBranchGrowth(id, 0.75, "promo");
         sceneRef.current?.setFootfall(footfall());
         toast(`${city}店開啟在地宣傳：${promoResultText(id)}。`);
         saveSoon(); bump();
@@ -4601,6 +4658,12 @@ export function App() {
         gain = 0.03 + catchUp * 0.25;
       } else if (branchSetting(id).promo || branchSetting(id).renovation > 0) {
         gain = 0.02 + catchUp * 0.15;
+      }
+      // 在地宣傳：打烊時仍開著、而且人手接得住客人，才累積宣傳成長。
+      if (branchSetting(id).promo) {
+        const roster = branchRoster(id);
+        gain += 0.25 * promoStaffFit(Math.min(roster.filter((x) => x.shift === "morning").length,
+          roster.filter((x) => x.shift === "evening").length));
       }
       if (id === "taipei") gain *= 1.3; // 創始店成長加成
       gain = Math.round(gain * 100) / 100;
@@ -4737,7 +4800,7 @@ export function App() {
     };
     const dailyBranchGross = branches.reduce((a, b) => a + b.grossDay, 0);
     const factoryStaff = g.staff.filter((st) => st.branchId === "taipei-factory");
-    const dailyFactoryOutput = Math.round(factoryStaff.reduce((a, st) => a + (st.skill ?? 70), 0) * 14);
+    const dailyFactoryOutput = Math.round(factoryStaff.filter((st) => st.shift !== "off").reduce((a, st) => a + (st.skill ?? 70), 0) * 14);
     const hqStaff = g.staff.filter((st) => st.branchId === "taipei-hq");
     const dailyHqOutput = HQ_DEPARTMENTS.reduce((a, dept) =>
       a + hqDeptOutputPerDay(dept, hqStaff.filter((st) => st.dept === dept.name)), 0);
@@ -4748,8 +4811,9 @@ export function App() {
     const dailyBenefits = Math.round(weeklyBenefits / 7);
     const dailyGross = dailyBranchGross + dailyFactoryOutput + dailyHqOutput;
     const dailyNet = dailyGross - dailyPayroll - dailyOps - dailyBenefits;
-    const bonusPoolEstimate = (g.benefits.bonus ?? 0) > 0 && g.weekly.pendingProfit > g.weekly.pendingPayroll
-      ? Math.round((g.weekly.pendingProfit - g.weekly.pendingPayroll) * 0.04 * (g.benefits.bonus ?? 0)) : 0;
+    const weekSoFar = g.weekly.pendingProfit + (activeSlotRef.current && !guestRef.current ? weekCash(activeSlotRef.current, g.day) : 0);
+    const bonusPoolEstimate = (g.benefits.bonus ?? 0) > 0 && weekSoFar > g.weekly.pendingPayroll
+      ? Math.round((weekSoFar - g.weekly.pendingPayroll) * 0.04 * (g.benefits.bonus ?? 0)) : 0;
     const projectedWeekNet = g.weekly.pendingProfit - g.weekly.pendingPayroll
       - g.weekly.pendingOps - weeklyBenefits - bonusPoolEstimate;
     // 客流減少原因：乘數因子 <1 的依影響大小排序，再加上成交面拖累。
@@ -4801,7 +4865,6 @@ export function App() {
     const applyPromoChanges = (ids: string[], on: boolean) => {
       for (const id of ids) {
         updateBranchSetting(id, { promo: on });
-        if (on) awardBranchGrowth(id, 0.75, "promo");
       }
       sceneRef.current?.setFootfall(footfall());
     };
@@ -4830,8 +4893,8 @@ export function App() {
         impact: `省宣傳 ${fmt(lossPromo.reduce((a, b) => a + b.promoCost, 0))}/日，另降薪資`,
         actionLabel: "套用成本控管策略",
         onApply: () => {
+          applyPromoChanges(lossPromo.map((b) => b.id), false); // 先關宣傳，再用新的建議編制報價
           askGroupHire(overStaffed.reduce((sum, b) => sum + missingFor(b.id), 0), "成本控管", () => {
-            applyPromoChanges(lossPromo.map((b) => b.id), false);
             let adjusted = 0;
             for (const b of overStaffed) if (adjustStaffToRecommended(b.id, true)) adjusted += 1;
             sceneRef.current?.setStaff(staffModes());
@@ -4843,7 +4906,7 @@ export function App() {
       {
         id: "balanced",
         title: "重新編排人事：依盈利對齊",
-        desc: `精簡 ${staffingPlan.leanCount} 間・擴編 ${staffingPlan.expandCount} 間・維持 ${staffingPlan.keepCount} 間；各店成長 +0.5 點。`,
+        desc: `精簡 ${staffingPlan.leanCount} 間・擴編 ${staffingPlan.expandCount} 間・維持 ${staffingPlan.keepCount} 間；有調整的店成長 +0.5 點。`,
         impact: staffingPlan.weeklyWageSaving >= 0
           ? `每週省薪資 ${fmt(staffingPlan.weeklyWageSaving)}・淨利增 ${fmt(staffingPlan.weeklyNetDelta)}/週`
           : `擴編增薪 ${fmt(-staffingPlan.weeklyWageSaving)}/週・淨利增 ${fmt(staffingPlan.weeklyNetDelta)}/週`,
@@ -4921,8 +4984,8 @@ export function App() {
         id: "low-stock", tone: "warn",
         title: `${breakdown.lowStockCount} 項商品庫存偏低`,
         reason: "缺貨直接拉低成交率，客人進來也買不到。",
-        impact: "一鍵補到 20 件，成交率回升",
-        actionLabel: "一鍵補貨（全部補到 20 件）",
+        impact: "依熱賣程度補約三天份，成交率回升",
+        actionLabel: "一鍵補貨（備約三天份）",
         onAction: () => restockAll(),
       });
     if (g.pr.pendingNegative.length)
@@ -5270,7 +5333,6 @@ export function App() {
       nextSettings[bid] = { ...branchSetting(bid), promo: on };
     }
     g.branchSettings = nextSettings;
-    if (on) for (const bid of changed) awardBranchGrowth(bid, 0.75, "promo");
     sceneRef.current?.setFootfall(footfall());
     toast(on
       ? `已開啟 ${changed.length} 間分店的在地宣傳（所選共 ${targets.length} 間）：每日共 ${fmt(targets.reduce((a, bid) => a + branchPromoCost(bid), 0))}；每班 11 人以上效果才完整。`
@@ -5303,7 +5365,7 @@ export function App() {
   const pushDeliveryOrder = (order: DeliveryOrder) => {
     const g2 = gameRef.current;
     if (!order.cod) {
-      // 線上付款／櫃台付款：下單即入帳（每週結算）
+      // 線上付款／櫃台付款：下單即入帳，打烊轉現金
       bookStoreRevenue(order.amount + order.fee);
       g2.totalSales += order.amount;
       todayRef.current.sales += order.amount;
@@ -5316,6 +5378,10 @@ export function App() {
     if (!prod) return;
     if ((g2.stock[prod.id] ?? 0) < deliveryForm.qty) {
       toast(`「${prod.name}」庫存不足（剩 ${g2.stock[prod.id] ?? 0} 件），請先補貨或選其他商品。`);
+      return;
+    }
+    if (!takeLimit(limitSlot(), "orders", g2.day)) {
+      toast(`今天主動接單已滿 ${LIMITS.orders.max} 張，客人自己下的網購訂單不受影響。`);
       return;
     }
     g2.stock[prod.id] = (g2.stock[prod.id] ?? 0) - deliveryForm.qty;
@@ -5333,6 +5399,18 @@ export function App() {
   const cartToDelivery = () => {
     const g2 = gameRef.current;
     if (!g2.cart.length) { toast("推車是空的，先取商品放入推車，再改成送貨到付。"); return; }
+    const need = new Map<string, number>();
+    for (const id of g2.cart) need.set(id, (need.get(id) ?? 0) + 1);
+    const short = [...need].find(([id, n]) => (g2.stock[id] ?? 0) < n);
+    if (short) {
+      toast(`「${INITIAL_PRODUCTS.find((x) => x.id === short[0])?.name ?? "商品"}」庫存不足，請先補貨或從推車拿掉。`);
+      return;
+    }
+    if (!takeLimit(limitSlot(), "orders", g2.day)) {
+      toast(`今天主動接單已滿 ${LIMITS.orders.max} 張，明天再改送貨，或直接到收銀區結帳。`);
+      return;
+    }
+    for (const [id, n] of need) g2.stock[id] = (g2.stock[id] ?? 0) - n;
     const first = INITIAL_PRODUCTS.find((x) => x.id === g2.cart[0]);
     const order = makeDeliveryOrder(
       "instore", `${first?.name ?? "家具"} 等 ${g2.cart.length} 件`, g2.cart.length, cartTotal(), true);
@@ -5437,7 +5515,7 @@ export function App() {
     addXp(9 + loaded.length * 2);
     const ids = new Set(loaded.map((o) => o.id));
     g2.deliveryOrders = g2.deliveryOrders.filter((o) => !ids.has(o.id));
-    toast(`整車送達完成：${loaded.length} 張訂單全部到府簽收${collected ? `，貨到付款共收款 ${fmt(collected)} 計入每週結算` : ""}，滿意度上升。完成訂單已移除，不再顯示。`);
+    toast(`整車送達完成：${loaded.length} 張訂單全部到府簽收${collected ? `，貨到付款共收款 ${fmt(collected)} 今天打烊入帳` : ""}，滿意度上升。完成訂單已移除，不再顯示。`);
     gameAudio.sfx(collected ? "coin" : "success");
     saveSoon(); bump();
   };
@@ -5679,6 +5757,10 @@ export function App() {
   // ---- mystery shopper: visits, scores, publishes in the media ----
   const startMysteryVisit = useCallback((manual = false) => {
     if (mysteryRef.current) return;
+    if (manual && !takeLimit(activeSlotRef.current ?? "guest", "mystery", gameRef.current.day)) {
+      toast("今天已經邀請過神秘顧客了，明天再邀請；店裡平常也會有人不定時來評鑑。");
+      return;
+    }
     mysteryVisitRef.current = manual ? 10 : 28;
     setMystery({ phase: "visiting" });
     sceneRef.current?.spawnMysteryCustomer();
@@ -5820,7 +5902,7 @@ export function App() {
 
   panelRef.current = panel;
   heldRef.current = paused || panel !== null || showHelp || incident !== null || bottleneckOpen || confirmAction !== null
-    || mystery?.phase === "report";
+    || mystery?.phase === "report" || rescue !== null || closedDay;
   workstationRef.current = workstation;
   zoneIdRef.current = zoneId;
   const openNotices = () => { navigatePanel("notices"); setNoticeUnread(0); };
@@ -5887,21 +5969,22 @@ export function App() {
           day/time, satisfaction); everything else lives in the menu. */}
       {started && (
       <div className="pointer-events-none absolute inset-x-0 top-0 z-[25] pt-safe">
-        <div className="mx-2 mt-2 flex items-center gap-2 rounded-full bg-[#17171c]/90 py-1.5 pl-3.5 pr-1.5 text-white shadow-xl backdrop-blur">
-          <div className="min-w-0 leading-tight">
-            <div className="flex items-center gap-1 whitespace-nowrap text-[13px] font-black text-[#f5c542]">
-              <Coins size={14} />{mode === "customer" ? fmt(g.wallet) : fmt(g.money)}
+        <div className="mx-2 mt-2 flex items-center gap-2 rounded-full bg-[#17171c]/90 py-1.5 pl-3.5 pr-1.5 max-[349px]:gap-1.5 max-[349px]:pl-3 text-white shadow-xl backdrop-blur">
+          <div className="min-w-0 shrink overflow-hidden leading-tight">
+            <div className="flex items-center gap-1 whitespace-nowrap text-[13px] font-black text-[#f5c542]"
+              aria-label={`資金 ${fmt(mode === "customer" ? g.wallet : g.money)}`}>
+              <Coins size={14} className="shrink-0 max-[379px]:hidden" />{shortMoney(mode === "customer" ? g.wallet : g.money)}
             </div>
             <div className="whitespace-nowrap text-[9px] opacity-80">
-              {mode === "customer" ? `購物袋 ${g.bag.length} 件・推車 ${g.cart.length} 件` : `店內 ${sceneRef.current?.getCrowd().inStore ?? 0} 人・${fmt(todayRef.current.sales)}`}
+              {mode === "customer" ? `購物袋 ${g.bag.length} 件・推車 ${g.cart.length} 件` : <>店內 {sceneRef.current?.getCrowd().inStore ?? 0} 人<span className="max-[379px]:hidden">・{shortMoney(todayRef.current.sales)}</span></>}
             </div>
           </div>
-          <div className="min-w-[68px] shrink-0 flex-1 text-center leading-tight">
-            <div className="whitespace-nowrap text-[11px] font-black tracking-tight">營運第{g.day}天</div>
-            <div className="whitespace-nowrap text-[9px] opacity-80">第{Math.floor((g.day - 1) / 7) + 1}週・{String(hh).padStart(2, "0")}:{String(mm).padStart(2, "0")}</div>
+          <div className="min-w-[44px] shrink-0 flex-1 text-center leading-tight">
+            <div className="whitespace-nowrap text-[11px] font-black tracking-tight"><span className="max-[379px]:hidden">營運</span>第{g.day}天</div>
+            <div className="whitespace-nowrap text-[9px] opacity-80"><span className="max-[379px]:hidden">第{Math.floor((g.day - 1) / 7) + 1}週・</span>{String(hh).padStart(2, "0")}:{String(mm).padStart(2, "0")}</div>
           </div>
           <div className="flex shrink-0 items-center gap-1 whitespace-nowrap text-[12px] font-black" aria-label={`滿意度 ${Math.round(g.satisfaction)}%`}>
-            <Heart size={14} className="text-[#ff8fab]" />{Math.round(g.satisfaction)}%
+            <Heart size={14} className="text-[#ff8fab] max-[349px]:hidden" />{Math.round(g.satisfaction)}%
           </div>
           {started && (
             <div className="pointer-events-auto flex shrink-0 gap-1">
@@ -5974,7 +6057,7 @@ export function App() {
               </button>
               <button type="button" aria-label="關閉通知"
                 onClick={() => setToasts((prev) => prev.filter((x) => x.id !== t.id))}
-                className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-white/20 text-white">
+                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-white/20 text-white">
                 <X size={13} />
               </button>
             </div>
@@ -6428,7 +6511,6 @@ export function App() {
                   onTogglePromo={(branchId) => {
                     const on = !branchSetting(branchId).promo;
                     updateBranchSetting(branchId, { promo: on });
-                    if (on) awardBranchGrowth(branchId, 0.75, "promo");
                     sceneRef.current?.setFootfall(footfall());
                     const city = BRANCHES.find((b) => b.id === branchId)?.city ?? branchId;
                     toast(on
@@ -6446,7 +6528,7 @@ export function App() {
                 />
               )}
               {panel === "products" && (
-                <ProductsPanel g={g} onRestockAll={() => restockAll()} onRestock={(id) => {
+                <ProductsPanel g={g} plan={restockPlan()} onRestockAll={() => restockAll()} onRestock={(id) => {
                   const p = INITIAL_PRODUCTS.find((x) => x.id === id)!;
                   const qty = 10;
                   const cost = p.cost * qty;
@@ -6568,7 +6650,7 @@ export function App() {
                     ...hrActions,
                     onFillBranchShortage: (ids) => setConfirmAction({
                       title: `補齊 ${ids.length} 間分店的缺員`,
-                      body: `先調度現有人員，不足才招募，每招募 1 人付 ${fmt(GROUP_HIRE_FEE)}。`,
+                      body: `先調度現有人員，不足才招募。預估要招募約 ${ids.reduce((a, id) => a + Math.max(0, branchSetting(id).staff - branchRoster(id).length), 0)} 人，每人 ${fmt(GROUP_HIRE_FEE)}；實際依補到的人數收費。`,
                       onYes: () => fillBranchShortage(ids),
                     }),
                     onRecruitForBranch: recruitForBranch,
@@ -7058,9 +7140,10 @@ export function App() {
                               const q = brandQuality(st.renovation, g.pr.reputation);
                               return (
                                 <div className="mt-3 rounded-xl bg-white/80 p-3 text-xs leading-relaxed text-slate-600 ring-1 ring-slate-200">
-                                  <div>{star.revenue ? "★" : "☆"} 營收：每日達 {fmt(BRANCH_REVENUE_STANDARD_DAY)}</div>
-                                  <div>{star.service ? "★" : "☆"} 服務：平均績效 78 以上，主要職位都有人值班</div>
-                                  <div>{star.feature ? "★" : "☆"} 特色：裝潢 Lv.3 以上，且有宣傳或代言</div>
+                                  {isHere && <div className="mb-1 font-bold text-[#17171c]">這間店由你親自經營，收入以現場實際銷售為準；下面是你不在場時的估算。</div>}
+                                  <div>{star.revenue ? "★" : "☆"} 營收：每日達 {fmt(BRANCH_REVENUE_STANDARD_DAY)}（目前 {fmt(branchGrossIncome(b.id))}）</div>
+                                  <div>{star.service ? "★" : "☆"} 服務：平均績效 78 以上（目前 {roster.length ? Math.round(roster.reduce((a, x) => a + staffPerformance(x), 0) / roster.length) : 0}），主要職位都有人值班</div>
+                                  <div>{star.feature ? "★" : "☆"} 特色：裝潢 Lv.3 以上（目前 Lv.{st.renovation}），且有宣傳或代言</div>
                                   <div className="mt-1 font-bold text-[#17171c]">精品條件 {Math.round(q * 100)}%・目前最適合「{PRICE_LABELS[bestBranchPrice(q)]}」</div>
                                   {!st.promo && <div>在地宣傳：{promoResultText(b.id)}</div>}
                                 </div>
@@ -7081,7 +7164,7 @@ export function App() {
                                     </button>
                                   ))}
                                   <button type="button" aria-label={`${st.promo ? "關閉" : "開啟"}${b.city}店在地宣傳`}
-                                    onClick={() => { const on = !st.promo; updateBranchSetting(b.id, { promo: on }); if (on) awardBranchGrowth(b.id, 0.75, "promo"); sceneRef.current?.setFootfall(footfall()); toast(on ? `${b.city}店宣傳開啟：${promoResultText(b.id)}。` : `${b.city}店宣傳關閉。`); }}
+                                    onClick={() => { const on = !st.promo; updateBranchSetting(b.id, { promo: on }); sceneRef.current?.setFootfall(footfall()); toast(on ? `${b.city}店宣傳開啟：${promoResultText(b.id)}。` : `${b.city}店宣傳關閉。`); }}
                                     className={`rounded-full px-2.5 py-1.5 text-xs font-black ${st.promo ? "bg-[#7c3aed] text-white" : "bg-slate-100 text-slate-600"}`}>
                                     在地宣傳{st.promo ? "中" : ""}
                                   </button>
@@ -7123,8 +7206,8 @@ export function App() {
                                     onClick={() => {
                                       g.money -= 20000 * (st.renovation + 1);
                                       updateBranchSetting(b.id, { renovation: st.renovation + 1 });
-                                      awardBranchGrowth(b.id, 2.5);
-                                      toast(`${b.city}店裝潢 Lv.${st.renovation + 1}・成長 +2.5 點。`);
+                                      const grown = awardBranchGrowth(b.id, 2.5);
+                                      toast(`${b.city}店裝潢 Lv.${st.renovation + 1}${grown > 0 ? `・成長 +${Math.round(grown * 100) / 100} 點` : "・今天的成長點已滿"}。`);
                                       beep(784, 0.15, "triangle", 0.06);
                                     }}
                                     className="shrink-0 rounded-xl bg-[#b45309] px-2.5 py-1.5 text-xs font-black text-white disabled:bg-slate-300 disabled:text-slate-500">
@@ -7167,7 +7250,7 @@ export function App() {
                         已選 {selected.length}/{openBranches.length} 間
                       </span>
                       <span className="text-[11px] font-bold text-slate-500">
-                        所選在地宣傳 {localOnCount} 間・每日 {fmt(localOnCount * 800)}
+                        所選在地宣傳 {localOnCount} 間・每日 {fmt(selected.reduce((a, bid) => a + branchPromoCost(bid), 0))}
                       </span>
                     </div>
                     <div className="mt-2 flex flex-wrap gap-1.5" role="group" aria-label="快速選擇分店">
@@ -7611,7 +7694,7 @@ export function App() {
                       </div>
                       <p className="mt-2 rounded-xl bg-[#f8fafc] px-3 py-2 text-xs font-bold leading-relaxed text-slate-600">
                         {prod.name} ×{deliveryForm.qty}・商品 {fmt(amount)}・送貨費 {fee === 0 ? "免費（滿額免運）" : fmt(fee)}
-                        ・合計 {fmt(amount + fee)}{deliveryForm.cod ? "，送達時由司機收款" : "，下單即入帳每週結算"}。
+                        ・合計 {fmt(amount + fee)}{deliveryForm.cod ? "，送達時由司機收款" : "，下單即入帳，今天打烊轉成現金"}。
                       </p>
                       <button type="button"
                         aria-label={`建立${deliveryForm.channel === "online" ? "網上購物" : "現場購物送貨"}訂單：${prod.name} ${deliveryForm.qty} 件，合計 ${fmt(amount + fee)}${deliveryForm.cod ? "，貨到付款" : ""}`}
@@ -7795,11 +7878,12 @@ export function App() {
                     {[1, 2, 3, 4, 5].map((star) => (
                       <button key={star} type="button" aria-label={`評 ${star} 星`}
                         onClick={() => {
+                          const firstRating = !g.ratings[pid];
                           g.ratings[pid] = star;
                           g.quests.counts.rating += 1;
                           setRated(star);
-                          g.satisfaction = Math.max(0, Math.min(100, g.satisfaction + (star - 3) * 0.7));
-                          addXp(2);
+                          g.satisfaction = Math.max(0, Math.min(100, g.satisfaction + (firstRating ? (star - 3) * 0.7 : 0)));
+                          if (firstRating) addXp(2);
                           toast(`你給「${prod.name}」${star} 星評價！${star >= 4 ? "商品人氣上升，客人更想買。" : star <= 2 ? "評價偏低，商品人氣下降。" : "評價中立。"}`);
                           beep(880 + star * 60, 0.12, "sine", 0.045);
                           saveSoon(); bump();
@@ -8064,6 +8148,7 @@ export function App() {
                     if (!designForm.title.trim()) { setDesignError("請先填作品名稱，設計部才知道要做什麼。"); return; }
                     if (!designForm.desc.trim()) { setDesignError("請寫一點設計想法，方便設計部審核。"); return; }
                     if (!(designForm.budget >= 3000 && designForm.budget <= 80000)) { setDesignError("預算請填 A$3,000 到 A$80,000。"); return; }
+                    if (g.customDesigns.some((d) => d.status !== "已完成")) { setDesignError("設計部正在製作上一件作品，完成後才能再送。"); return; }
                     setDesignError("");
                     const deposit = Math.round(designForm.budget * 0.4);
                     g.customDesigns = [{
@@ -8338,6 +8423,7 @@ export function App() {
             </p>
             <dl className="flex flex-col gap-2 text-[15px]">
               <Row label="今日進店客人" value={`${daySummary.customers} 人`} />
+              {daySummary.stillBrowsing > 0 && <Row label="打烊時還在逛" value={`${daySummary.stillBrowsing} 人`} />}
               {todayRef.current.lost > 0 && <Row label="排隊太久離開" value={`${todayRef.current.lost} 人`} />}
               <Row label="現場營業額" value={fmt(daySummary.sales)} />
               <Row label="今天已入帳現金" value={fmt(daySummary.liveCash)} bold />
@@ -8365,21 +8451,6 @@ export function App() {
               <Row label="今日利潤估算" value={fmt(daySummary.profit)} bold={daySummary.profit >= 0} />
               <Row label="目前資金" value={fmt(g.money)} bold />
             </dl>
-            {daySummary.rescue && (
-              <div className="mt-4 rounded-2xl bg-[#fef2f2] p-3.5 ring-1 ring-[#fecaca]">
-                <div className="text-sm font-black text-[#991b1b]">重整週：資金 {fmt(g.money)}，選一個方案翻身</div>
-                <div className="mt-2 flex flex-col gap-2">
-                  {daySummary.rescue.map((opt) => (
-                    <button key={opt.id} type="button" onClick={() => applyRescue(opt)}
-                      className="min-h-12 rounded-xl bg-white px-3 py-2 text-left ring-1 ring-[#fecaca]">
-                      <span className="block text-sm font-black text-[#17171c]">{opt.title}・+{fmt(opt.gain)}</span>
-                      <span className="block text-xs text-slate-600">代價：{opt.cost}</span>
-                    </button>
-                  ))}
-                </div>
-                <p className="mt-2 text-xs text-slate-500">也可以不選，靠之後的現場營業額慢慢補回來。</p>
-              </div>
-            )}
             {daySummary.weeklySettled && daySummary.weeklyReportHeadline && (
               <div className="mt-4 rounded-2xl bg-[#17171c] p-3.5 text-white">
                 <div className="text-sm font-black text-[#f5c542]">數據規劃師・每週人事報告</div>
@@ -8408,17 +8479,32 @@ export function App() {
         const b = flow.bottleneck;
         const go = (fn: () => void) => () => { setBottleneckOpen(false); fn(); };
         const open = (p: Panel) => go(() => { setPanelHistory([]); setPanel(p); });
-        const restockCost = INITIAL_PRODUCTS.reduce((a, p) => a + Math.max(0, 20 - (g.stock[p.id] ?? 0)) * p.cost, 0);
+        const restockCost = restockPlan().reduce((a, x) => a + x.qty * x.cost, 0);
+        const spareCashier = g.staff.find((st) => st.branchId === g.branchId && st.role === "cashier"
+          && st.shift === "off" && st.lastDisciplineDay !== g.day && (st.restUntilDay ?? 0) < g.day);
+        const full = b.id === "traffic" && flow.value >= MAX_ARRIVALS - 0.05;
         const fixes: { label: string; note: string; run: () => void; lock?: string | null }[] =
           b.id === "checkout" ? [
-            { label: "招募收銀員", note: "每班多 1 位，每分鐘多結 3 人；要付簽約金與薪資", run: go(() => recruitForBranch(g.branchId, "cashier")) },
+            ...(spareCashier ? [{ label: `請休假的 ${spareCashier.name} 來收銀`, note: "免招募費，排進目前這一班，每分鐘多結 3 人；要付日薪",
+              run: go(() => {
+                spareCashier.shift = flow.period;
+                endRest(spareCashier.id);
+                sceneRef.current?.setStaff(staffModes());
+                toast(`${spareCashier.name} 已排進${flow.period === "morning" ? "早班" : "晚班"}收銀。`);
+                saveSoon(); bump();
+              }) }] : []),
+            { label: "招募收銀員", note: "多 1 位收銀員，排進較缺人的那一班，每分鐘多結 3 人；要付簽約金與薪資", run: go(() => recruitForBranch(g.branchId, "cashier")) },
             { label: "升級自助結帳機", note: "每級每分鐘多結 2 人，一次付清、不用薪資", run: open("upgrades") },
           ] : b.id === "stock" ? [
-            { label: "一鍵補貨", note: `全部補到 20 件，約 ${fmt(restockCost)}；資金不足會先補最缺的`, run: go(restockAll) },
+            { label: "一鍵補貨", note: `依熱賣程度備約三天份，約 ${fmt(restockCost)}；資金不足會先補最缺的`, run: go(restockAll) },
             { label: "只補熱賣商品", note: "自己挑商品補，保留現金", run: open("products") },
           ] : b.id === "staff" ? [
             { label: "調整排班", note: "把休假的人排進早晚班，不用招募費", run: open("staff") },
             { label: "依建議編排", note: `不足才招募，每人 ${fmt(GROUP_HIRE_FEE)}`, run: go(() => askAdjustStaff(g.branchId)) },
+          ] : full ? [
+            { label: "增加商品種類", note: "升級頁最多 5 級，每級讓每筆消費 +6%", run: open("upgrades") },
+            { label: "調整售價定位", note: "分店頁會顯示精品條件是否足夠", run: open("branches"), lock: lockOf("branches") },
+            { label: "體驗職位", note: "親自工作換成長點，帶動所有分店", run: open("roles") },
           ] : [
             { label: "投放宣傳", note: "效果快，但有檔期和費用", run: open("promo"), lock: lockOf("promo") },
             { label: "升級廣告與賣場", note: "永久增加客流，一次付清", run: open("upgrades") },
@@ -8427,14 +8513,14 @@ export function App() {
         return (
           <div className="absolute inset-0 z-30 flex items-end justify-center bg-black/45 px-3 pb-6">
             <button type="button" aria-label="關閉瓶頸說明" className="absolute inset-0" onClick={() => setBottleneckOpen(false)} />
-            <div role="dialog" aria-label="目前瓶頸與解法" className="relative w-full max-w-md rounded-3xl bg-white p-5 shadow-2xl">
+            <div role="dialog" aria-label="目前瓶頸與解法" className="relative max-h-[88dvh] w-full max-w-md overflow-y-auto rounded-3xl bg-white p-5 shadow-2xl">
               <h2 className="text-lg font-black text-[#17171c]">目前瓶頸：{b.label}</h2>
               <p className="mt-1 text-sm leading-relaxed text-slate-600">{b.detail}</p>
               <p className="mt-2 rounded-xl bg-[#17171c] px-3 py-2 text-sm font-black text-white">
                 店內 {sceneRef.current?.getCrowd().inStore ?? 0} 人・排隊 {sceneRef.current?.getCrowd().queueing ?? 0} 人・今天等太久離開 {todayRef.current.lost} 人
               </p>
               <p className="mt-2 rounded-xl bg-[#fff7fa] px-3 py-2 text-xs font-bold leading-relaxed text-slate-600">
-                每分鐘進店 {flow.value.toFixed(1)} 人・想結帳 {(flow.value * flow.conversion).toFixed(1)} 人・結帳能力 {flow.capacity} 人（收銀員 {flow.cashiers} 位）
+                現實時間每分鐘：進店 {flow.value.toFixed(1)} 人・想結帳 {(flow.value * flow.conversion).toFixed(1)} 人・結帳能力 {flow.capacity} 人（收銀員 {flow.cashiers} 位）
               </p>
               <div className="mt-3 flex flex-col gap-2">
                 {fixes.map((f) => (
@@ -8451,6 +8537,35 @@ export function App() {
           </div>
         );
       })()}
+      {closedDay && started && !daySummary && (
+        <div className="absolute inset-0 z-40 flex items-center justify-center bg-black/55 px-4">
+          <div role="dialog" aria-label="今天已經打烊" className="w-full max-w-sm rounded-3xl bg-white p-5 text-center shadow-2xl">
+            <h2 className="text-lg font-black text-[#17171c]">第 {g.day} 天已經打烊結算</h2>
+            <p className="mt-2 text-sm leading-relaxed text-slate-600">今天的收入和薪資都算好了，目前資金 {fmt(g.money)}。準備好就開始下一天。</p>
+            <button type="button" onClick={nextDay}
+              className="mt-4 w-full rounded-2xl bg-[#17171c] py-3.5 text-base font-black text-white">開始營運第 {g.day + 1} 天</button>
+          </div>
+        </div>
+      )}
+      {rescue && !daySummary && (
+        <div className="absolute inset-0 z-40 flex items-center justify-center bg-black/55 px-4">
+          <div role="dialog" aria-label="財務重整方案" className="max-h-[90dvh] w-full max-w-md overflow-y-auto rounded-3xl bg-white p-5 shadow-2xl">
+            <h2 className="text-lg font-black text-[#991b1b]">重整週：目前資金 {fmt(g.money)}</h2>
+            <p className="mt-1 text-sm leading-relaxed text-slate-600">選一個方案減輕壓力，每次週結算後只能選一次。</p>
+            <div className="mt-3 flex flex-col gap-2">
+              {rescue.map((opt) => (
+                <button key={opt.id} type="button" onClick={() => applyRescue(opt)}
+                  className="min-h-12 rounded-2xl bg-[#fef2f2] px-3.5 py-2.5 text-left ring-1 ring-[#fecaca]">
+                  <span className="block text-sm font-black text-[#17171c]">{opt.title}・+{fmt(opt.gain)}</span>
+                  <span className="block text-xs text-slate-600">代價：{opt.cost}</span>
+                </button>
+              ))}
+            </div>
+            <button type="button" onClick={() => setRescue(null)}
+              className="mt-3 w-full rounded-2xl bg-slate-200 py-3 text-sm font-black text-slate-700">不用，靠營業慢慢補回來</button>
+          </div>
+        </div>
+      )}
       {confirmAction && (
         <div className="absolute inset-0 z-50 flex items-center justify-center bg-black/50 px-4">
           <div className="w-full max-w-md rounded-3xl bg-white p-5 shadow-2xl" role="alertdialog" aria-label={confirmAction.title}>
@@ -8709,11 +8824,16 @@ export function App() {
   );
 }
 
+/** 窄螢幕用的金額縮寫：10 萬以上以「萬」、1 億以上以「億」表示 */
+const shortMoney = (n: number): string => {
+  const a = Math.abs(n), sign = n < 0 ? "-" : "";
+  return a >= 1e8 ? `${sign}A$${(a / 1e8).toFixed(a >= 1e10 ? 0 : 2)}億` : a >= 1e5 ? `${sign}A$${(a / 1e4).toFixed(a >= 1e7 ? 0 : 1)}萬` : fmt(n);
+};
 function Row({ label, value, bold }: { label: string; value: string; bold?: boolean }) {
   return (
     <div className="flex items-center justify-between gap-3">
       <dt className="min-w-0 leading-snug text-slate-500">{label}</dt>
-      <dd className={`shrink-0 whitespace-nowrap ${bold ? "font-black text-[#0a7a5c]" : "font-bold text-slate-800"}`}>{value}</dd>
+      <dd className={`shrink-0 whitespace-nowrap ${bold ? `font-black ${value.includes("-") ? "text-[#b91c1c]" : "text-[#0a7a5c]"}` : "font-bold text-slate-800"}`}>{value}</dd>
     </div>
   );
 }
@@ -8801,7 +8921,7 @@ function OverviewPanel(props: {
           <div className="flex items-center gap-1.5 text-sm font-black text-[#17171c]">
             <Star size={15} className="text-[#d97706]" />分店星級 {props.starsTotal}/{g.branches.length * 3}
           </div>
-          <p className="mt-1 text-xs leading-relaxed text-slate-600">每間店可拿營收、服務、特色三顆星，每顆星讓該店收入 +2%。到「分店」點開看還差什麼。</p>
+          <p className="mt-1 text-xs leading-relaxed text-slate-600">每間店可拿營收、服務、特色三顆星，你不在場的店，每顆星收入 +2%。{g.branches.length > 1 ? "到「分店」點開看還差什麼。" : ""}</p>
         </div>
         {props.challenge && (() => {
           const c = props.challenge;
@@ -9115,12 +9235,11 @@ function OverviewPanel(props: {
   );
 }
 
-function ProductsPanel({ g, onRestock, onRestockAll }: {
-  g: GameState; onRestock: (id: string) => void; onRestockAll: () => void;
+function ProductsPanel({ g, plan: need, onRestock, onRestockAll }: {
+  g: GameState; plan: { id: string; qty: number; cost: number }[]; onRestock: (id: string) => void; onRestockAll: () => void;
 }) {
   const categories = [...new Set(INITIAL_PRODUCTS.map((p) => p.category))];
-  const need = INITIAL_PRODUCTS.filter((p) => (g.stock[p.id] ?? 0) < 20);
-  const needCost = need.reduce((a, p) => a + (20 - (g.stock[p.id] ?? 0)) * p.cost, 0);
+  const needCost = need.reduce((a, x) => a + x.qty * x.cost, 0);
   const lowCount = INITIAL_PRODUCTS.filter((p) => (g.stock[p.id] ?? 0) <= 3).length;
   return (
     <div>
@@ -9129,11 +9248,11 @@ function ProductsPanel({ g, onRestock, onRestockAll }: {
       </p>
       <button type="button" disabled={need.length === 0}
         aria-label={need.length
-          ? `一鍵補貨，全部 ${need.length} 項商品補到二十件，花費約 ${fmt(needCost)}，資金不足先補庫存最低的`
+          ? `一鍵補貨，${need.length} 項商品備足約三天份，花費約 ${fmt(needCost)}，資金不足先補庫存最低的`
           : "庫存充足，不需要補貨"}
         onClick={onRestockAll}
         className="mb-3 flex min-h-12 w-full items-center justify-center rounded-2xl bg-[#0a7a5c] px-3 py-3 font-black text-white disabled:bg-slate-300 disabled:text-slate-500">
-        {need.length ? `一鍵補貨（${need.length} 項補到 20 件・${fmt(needCost)}）` : "庫存充足（全部達 20 件）"}
+        {need.length ? `一鍵補貨（${need.length} 項・約三天份・${fmt(needCost)}）` : "庫存足夠賣約三天"}
       </button>
       {categories.map((cat) => (
         <div key={cat} className="mb-4">

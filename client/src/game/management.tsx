@@ -1508,7 +1508,7 @@ export function CompanyPanel(props: {
         <DetailItem title="資本操作・員工持股" sub={`員工持股 ${props.employeeShares.toLocaleString()} 股・市值約 ${fmt(employeeValue)}`}>
           <p className="text-sm leading-relaxed text-slate-600">
             員工共持有 <b>{props.employeeShares.toLocaleString()} 股</b>，市值約 <b>{fmt(employeeValue)}</b>；
-            員工持股池剩餘 {c.employeeSharePool.toLocaleString()} 股。在「員工培訓管理」可授予優秀員工股份與獎金。
+            員工持股池剩餘 {c.employeeSharePool.toLocaleString()} 股。在「員工集中管理」可授予優秀員工股份與獎金。
           </p>
           <div className="mt-2.5 grid grid-cols-3 gap-1.5">
             <button type="button" aria-label="增發股份募資擴大經營" onClick={props.onIssueShares}

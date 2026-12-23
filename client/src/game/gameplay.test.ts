@@ -1,6 +1,6 @@
 import { beforeEach, expect, test } from "bun:test";
 import {
-  bestBranchPrice, branchPriceFactor, checkoutFactor, effectiveGrowth, emptyToday, findBottleneck,
+  bestBranchPrice, branchPriceFactor, checkoutFactor, clearLimits, limitLeft, restockTarget, useLimit, effectiveGrowth, emptyToday, findBottleneck,
   loadDayProgress, openCostMultiplier, panelLock, priceTraffic, PRICE_TICKET,
   promoLift, rescueOptions, rollChallenge, saveDayProgress, seasonOf,
 } from "./gameplay";
@@ -26,13 +26,26 @@ test("三種售價都有適合的條件，且沒有一面倒的最佳解", () =>
 test("人手不足時宣傳無效，滿編才完整", () => {
   expect(promoLift(6)).toBe(1); expect(promoLift(11)).toBeCloseTo(1.28);
 });
-test("瓶頸會依狀況切換", () => {
-  const base = { arrivals: 8, conversion: 0.8, capacity: 20, stockRatio: 1, coverage: 1.1 };
+test("瓶頸會依狀況切換，少賺比例等於真實成交差距", () => {
+  const base = { arrivals: 8, conversion: 0.8, capacity: 20, stockRatio: 1, conversionStocked: 0.8, conversionStaffed: 0.8 };
   expect(findBottleneck(base).id).toBe("traffic");
   expect(findBottleneck({ ...base, arrivals: 30, capacity: 7 }).id).toBe("checkout");
-  expect(findBottleneck({ ...base, stockRatio: 0.4 }).id).toBe("stock");
-  expect(findBottleneck({ ...base, coverage: 0.3 }).id).toBe("staff");
+  const stock = findBottleneck({ ...base, conversion: 0.75, stockRatio: 0.5 });
+  expect(stock.id).toBe("stock"); expect(stock.loss).toBeCloseTo(1 - 0.75 / 0.8);
+  expect(findBottleneck({ ...base, stockRatio: 0, conversionStocked: 0.9 }).loss).toBe(1);
+  expect(findBottleneck({ ...base, conversion: 0.6, conversionStocked: 0.6 }).id).toBe("staff");
+  expect(findBottleneck({ ...base, arrivals: 30, capacity: 40 }).label).toContain("已滿");
   expect(checkoutFactor(0, 0.8, 7)).toBe(1);
+});
+test("次數限制：同一期間不能重複，過期恢復，換存檔格互不影響", () => {
+  clearLimits("a"); clearLimits("b");
+  expect(useLimit("a", "issue", 10)).toBe(true); expect(useLimit("a", "issue", 16)).toBe(false);
+  expect(useLimit("a", "issue", 17)).toBe(true); expect(useLimit("b", "issue", 10)).toBe(true);
+  for (let i = 0; i < 3; i++) expect(useLimit("a", "orders", 5)).toBe(true);
+  expect(useLimit("a", "orders", 5)).toBe(false); expect(limitLeft("a", "orders", 6)).toBe(3);
+});
+test("建議補貨量：熱門多、冷門少，有上下限", () => {
+  expect(restockTarget(0.05, 60)).toBe(9); expect(restockTarget(0.0001, 60)).toBe(3); expect(restockTarget(0.9, 60)).toBe(40);
 });
 test("擴張成本遞增、成長遞減但不封頂", () => {
   expect(openCostMultiplier(10)).toBeGreaterThan(openCostMultiplier(2));
@@ -54,7 +67,7 @@ test("新手逐步開放，已有進度全部開放", () => {
   const fresh = { day: 1, level: 1, branchCount: 1, usedAdvanced: false };
   expect(panelLock("hq", fresh)).not.toBeNull(); expect(panelLock("products", fresh)).toBeNull();
   for (const s of [{ ...fresh, day: 8 }, { ...fresh, branchCount: 8 }, { ...fresh, usedAdvanced: true }])
-    for (const p of ["hq", "company", "promo", "hr", "branches", "dashboard", "delivery"]) expect(panelLock(p, s)).toBeNull();
+    for (const p of ["hq", "company", "promo", "hr", "branches", "dashboard"]) expect(panelLock(p, s)).toBeNull();
 });
 test("季節四週輪替", () => {
   expect(seasonOf(1).season.id).toBe("spring"); expect(seasonOf(29).season.id).toBe("summer");

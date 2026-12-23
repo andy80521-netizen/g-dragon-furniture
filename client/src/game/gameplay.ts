@@ -55,15 +55,20 @@ export function checkoutFactor(arrivals: number, conversion: number, capacity: n
   return demand > capacity && demand > 0 ? capacity / demand : 1;
 }
 
+/** 每分鐘最多進店人數：店面大小與店內 100 人上限決定 */
+export const MAX_ARRIVALS = 30;
 export type BottleneckId = "traffic" | "checkout" | "stock" | "staff";
 export interface FlowInput {
-  arrivals: number; conversion: number; capacity: number; stockRatio: number; coverage: number;
+  arrivals: number; conversion: number; capacity: number;
+  /** 庫存補滿／人手補足時的成交率，用來算真正少賺多少 */
+  conversionStocked: number; conversionStaffed: number;
+  stockRatio: number;
 }
 export function bottleneckLosses(input: FlowInput): { checkout: number; stock: number; staff: number } {
   return {
     checkout: 1 - checkoutFactor(input.arrivals, input.conversion, input.capacity),
-    stock: clamp((1 - input.stockRatio) * 0.8, 0, 1),
-    staff: clamp(((1 - input.coverage) * 0.22) / Math.max(0.1, input.conversion), 0, 1),
+    stock: input.stockRatio <= 0 ? 1 : clamp(1 - input.conversion / Math.max(0.1, input.conversionStocked), 0, 1),
+    staff: clamp(1 - input.conversion / Math.max(0.1, input.conversionStaffed), 0, 1),
   };
 }
 export interface Bottleneck { id: BottleneckId; loss: number; label: string; detail: string }
@@ -72,7 +77,7 @@ export function findBottleneck(input: FlowInput): Bottleneck {
   const pct = (v: number) => `${Math.round(v * 100)}%`;
   const list: Bottleneck[] = [
     { id: "checkout", loss: checkoutLoss, label: "結帳排隊",
-      detail: `想結帳的客人比結帳能力多，約 ${pct(checkoutLoss)} 的客人沒買就離開。` },
+      detail: `想結帳的客人比結帳能力多，照目前人手，約 ${pct(checkoutLoss)} 會等不到結帳而離開。` },
     { id: "stock", loss: stockLoss, label: "商品缺貨",
       detail: `有 ${pct(1 - input.stockRatio)} 的商品賣完了，客人找不到想買的東西。` },
     { id: "staff", loss: staffLoss, label: "人手不足",
@@ -80,8 +85,16 @@ export function findBottleneck(input: FlowInput): Bottleneck {
   ];
   const worst = list.sort((a, b) => b.loss - a.loss)[0]!;
   if (worst.loss >= 0.03) return worst;
+  if (input.arrivals >= MAX_ARRIVALS - 0.05) return { id: "traffic", loss: 0, label: "這間店客流已滿",
+    detail: "進店人數已到這間店的上限，再打廣告也不會更多。想賺更多，可以提高每位客人的消費，或把力氣放到其他分店。" };
   return { id: "traffic", loss: 0, label: "客流",
     detail: "目前人手、庫存和結帳都跟得上，想賺更多就要吸引更多客人。" };
+}
+
+// ---------------------------------------------------------------- 補貨
+/** 建議庫存：依商品熱賣程度備約三天份，冷門高價品只備少量 */
+export function restockTarget(popularityShare: number, unitsPerDay: number): number {
+  return clamp(Math.round(popularityShare * unitsPerDay * 3), 3, 40);
 }
 
 // ---------------------------------------------------------------- 現場成果
@@ -94,7 +107,7 @@ export function jobRewardScale(branchCount: number): number {
   return 1 + Math.max(0, branchCount - 1) * 0.25;
 }
 /** 現場成果換成各店成長點：本店最多，同地區次之，其餘分店少量 */
-export const ONSITE_GROWTH = { here: 1.2, region: 0.6, others: 0.35 } as const;
+export const ONSITE_GROWTH = { here: 1.5, region: 1, others: 0.8 } as const;
 
 // ---------------------------------------------------------------- 擴張
 export const GROWTH_FULL_POINTS = 12;
@@ -146,7 +159,7 @@ export function seasonDemand(zone: string, day: number): number {
 }
 
 // ---------------------------------------------------------------- 章節解鎖
-export type LockablePanel = "dashboard" | "hr" | "delivery" | "company" | "branches" | "hq" | "promo";
+export type LockablePanel = "dashboard" | "hr" | "company" | "branches" | "hq" | "promo";
 export interface ChapterInput {
   day: number; level: number; branchCount: number; usedAdvanced: boolean;
 }
@@ -154,10 +167,10 @@ export interface ChapterInput {
 export function panelLock(panel: string, s: ChapterInput): string | null {
   if (s.day >= 8 || s.branchCount >= 3 || s.usedAdvanced) return null;
   switch (panel) {
-    case "branches": case "delivery": case "hr": case "promo":
-      return s.level >= 2 || s.branchCount >= 2 ? null : "升到 Lv.2 開放";
+    case "branches": case "hr": case "promo":
+      return s.level >= 2 || s.branchCount >= 2 ? null : "升到 Lv.2（或第 8 天）開放";
     case "dashboard": case "company": case "hq":
-      return s.branchCount >= 2 ? null : "開第 2 間店開放";
+      return s.branchCount >= 2 ? null : "開第 2 間店（或第 8 天）開放";
     default: return null;
   }
 }
@@ -187,37 +200,104 @@ const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 
 export interface TodayStats {
   customers: number; sales: number; converted: number; cash: number; lost: number;
   jobs: Record<string, number>; solved: BottleneckId[];
+  promoCost: number; // 今天到目前為止累計的本店在地宣傳費
+  stay: Record<string, number>; // 今天在各分店待了幾個遊戲分鐘
 }
 export const emptyToday = (): TodayStats =>
-  ({ customers: 0, sales: 0, converted: 0, cash: 0, lost: 0, jobs: {}, solved: [] });
+  ({ customers: 0, sales: 0, converted: 0, cash: 0, lost: 0, jobs: {}, solved: [], promoCost: 0, stay: {} });
 
 export interface DayStamp { day: number; totalSales: number; totalCustomers: number; pendingProfit: number }
 const dayKey = (slot: string) => `gdragon-furniture-day-v1:${slot}`;
-export function saveDayProgress(slot: string, stamp: DayStamp, clock: number, today: TodayStats): void {
-  // 送出存檔前就先寫，並保留最近幾筆：離開頁面時存檔可能已送達、但
-  // 來不及收到回覆，載入時再挑與存檔相符的那一筆。
+const sameStamp = (a: unknown, b: DayStamp): boolean => isObj(a) && a.day === b.day &&
+  a.totalSales === b.totalSales && a.totalCustomers === b.totalCustomers && a.pendingProfit === b.pendingProfit;
+const dayEntries = (slot: string): Record<string, unknown>[] => {
   const raw = readLocal(dayKey(slot));
-  writeLocal(dayKey(slot), [{ stamp, clock, today }, ...(Array.isArray(raw) ? raw : [])].slice(0, 5));
+  return (Array.isArray(raw) ? raw as unknown[] : []).filter(isObj);
+};
+export function saveDayProgress(slot: string, stamp: DayStamp, clock: number, today: TodayStats): void {
+  // 送出存檔前就先寫：離開頁面時存檔可能已送達、但來不及收到回覆，
+  // 載入時再挑與存檔相符的那一筆。伺服器確認過的最後一筆永遠保留，
+  // 斷網期間累積再多次失敗的存檔也不會把它擠掉。
+  const old = dayEntries(slot);
+  const confirmed = old.find((e) => e.ok === true);
+  const recent = [{ stamp, clock, today }, ...old.filter((e) => e !== confirmed)].slice(0, 5);
+  writeLocal(dayKey(slot), confirmed ? [...recent, confirmed] : recent);
+}
+export function confirmDayProgress(slot: string, stamp: DayStamp): void {
+  writeLocal(dayKey(slot), dayEntries(slot).map((e) => ({ ...e, ok: sameStamp(e.stamp, stamp) }))
+    .filter((e, i, all) => !e.ok || all.findIndex((x) => x.ok) === i));
 }
 /** 只有與載入的存檔完全對得上才使用，避免套到別的進度 */
 export function loadDayProgress(slot: string, stamp: DayStamp): { clock: number; today: TodayStats } | null {
-  const list = readLocal(dayKey(slot));
-  const raw = (Array.isArray(list) ? list as unknown[] : []).find((r) => isObj(r) && isObj(r.stamp) &&
-    r.stamp.day === stamp.day && r.stamp.totalSales === stamp.totalSales &&
-    r.stamp.totalCustomers === stamp.totalCustomers && r.stamp.pendingProfit === stamp.pendingProfit);
-  if (!isObj(raw) || !isObj(raw.today)) return null;
+  const raw = dayEntries(slot).find((e) => sameStamp(e.stamp, stamp));
+  if (!raw || !isObj(raw.today)) return null;
   const clock = num(raw.clock, -1);
   if (clock < 9 * 60 || clock >= 21 * 60) return null;
   const t = raw.today;
-  const jobs: Record<string, number> = {};
-  if (isObj(t.jobs)) for (const [k, v] of Object.entries(t.jobs).slice(0, 30)) jobs[k] = Math.max(0, Math.trunc(num(v)));
+  const counts = (v: unknown): Record<string, number> => Object.fromEntries(
+    (isObj(v) ? Object.entries(v) : []).slice(0, 60).map(([k, n]) => [k, Math.max(0, Math.trunc(num(n)))]));
+  const jobs = counts(t.jobs);
   const ids: BottleneckId[] = ["traffic", "checkout", "stock", "staff"];
   return { clock, today: {
     customers: Math.max(0, Math.trunc(num(t.customers))), sales: Math.max(0, num(t.sales)),
     converted: Math.max(0, Math.trunc(num(t.converted))), cash: Math.max(0, num(t.cash)),
     lost: Math.max(0, Math.trunc(num(t.lost))), jobs,
+    promoCost: Math.max(0, num(t.promoCost)), stay: counts(t.stay),
     solved: Array.isArray(t.solved) ? ids.filter((id) => (t.solved as unknown[]).includes(id)) : [],
   } };
+}
+
+// 次數限制（同樣只存在裝置端）：避免靠重複按按鈕無限拿錢。
+export type LimitKey = "issue" | "mystery" | "orders" | "meeting";
+export const LIMITS: Record<LimitKey, { days: number; max: number }> = {
+  issue: { days: 7, max: 1 }, mystery: { days: 1, max: 1 }, orders: { days: 1, max: 3 }, meeting: { days: 1, max: 5 },
+};
+const limitKey = (slot: string) => `gdragon-furniture-limits-v1:${slot}`;
+const limitMemory = new Map<string, Record<string, { day: number; count: number }>>();
+const limitState = (slot: string): Record<string, { day: number; count: number }> => {
+  const kept = limitMemory.get(slot);
+  if (kept) return kept;
+  const raw = readLocal(limitKey(slot));
+  const state: Record<string, { day: number; count: number }> = {};
+  if (isObj(raw)) for (const k of Object.keys(LIMITS)) {
+    const v = raw[k];
+    if (isObj(v)) state[k] = { day: num(v.day), count: num(v.count) };
+  }
+  limitMemory.set(slot, state);
+  return state;
+};
+/** 還可以用幾次 */
+export function limitLeft(slot: string, key: LimitKey, day: number): number {
+  const v = limitState(slot)[key];
+  const { days, max } = LIMITS[key];
+  return !v || v.day > day || day - v.day >= days ? max : Math.max(0, max - v.count);
+}
+export function useLimit(slot: string, key: LimitKey, day: number): boolean {
+  if (limitLeft(slot, key, day) <= 0) return false;
+  const state = limitState(slot), v = state[key];
+  const fresh = !v || v.day > day || day - v.day >= LIMITS[key].days;
+  state[key] = fresh ? { day, count: 1 } : { day: v.day, count: v.count + 1 };
+  writeLocal(limitKey(slot), state);
+  return true;
+}
+export function clearLimits(slot: string): void {
+  limitMemory.set(slot, {});
+  writeLocal(limitKey(slot), {});
+  writeLocal(weekCashKey(slot), {});
+}
+
+// 本週已經每日入帳的現場營業額。週結算判斷盈虧時要加回；紀錄遺失就當
+// 0，最多少算，絕不會把還在待結算裡的錢重複計算。
+const weekCashKey = (slot: string) => `gdragon-furniture-weekcash-v1:${slot}`;
+export const weekOf = (day: number): number => Math.floor((day - 1) / 7) + 1;
+export function weekCash(slot: string, day: number): number {
+  const r = readLocal(weekCashKey(slot));
+  return isObj(r) && r.week === weekOf(day) && num(r.lastDay) <= day ? Math.max(0, num(r.amount)) : 0;
+}
+export function addWeekCash(slot: string, day: number, amount: number): void {
+  const r = readLocal(weekCashKey(slot));
+  if (isObj(r) && r.week === weekOf(day) && r.lastDay === day) return; // 同一天只記一次
+  writeLocal(weekCashKey(slot), { week: weekOf(day), lastDay: day, amount: weekCash(slot, day) + amount });
 }
 
 // 每週挑戰：只跟自己比，只存在這台裝置，不進存檔、不給現金。

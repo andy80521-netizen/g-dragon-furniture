@@ -1463,12 +1463,12 @@ export interface Upgrade {
   icon: string;
 }
 export const UPGRADES: Upgrade[] = [
-  { id: "expand", name: "擴大賣場", desc: "賣場面積升級，客流量 +15%/級", baseCost: 15000, maxLevel: 5, icon: "expand" },
+  { id: "expand", name: "擴大賣場", desc: "每級讓現場每分鐘多 1 人進店（受宣傳、天氣等加成）", baseCost: 15000, maxLevel: 5, icon: "expand" },
   { id: "showroom", name: "展示間升級", desc: "展示間更漂亮，滿意度與成交率上升", baseCost: 10000, maxLevel: 5, icon: "sofa" },
   { id: "variety", name: "增加商品種類", desc: "引進更多商品，客單價上升", baseCost: 12000, maxLevel: 5, icon: "boxes" },
-  { id: "ads", name: "廣告宣傳", desc: "打廣告吸引客人，客流量 +20%/級", baseCost: 8000, maxLevel: 5, icon: "megaphone" },
+  { id: "ads", name: "廣告宣傳", desc: "每級讓現場每分鐘多 1.4 人進店（受宣傳、天氣等加成）", baseCost: 8000, maxLevel: 5, icon: "megaphone" },
   { id: "training", name: "員工培訓", desc: "服務品質上升，員工體力消耗變慢", baseCost: 9000, maxLevel: 5, icon: "graduation" },
-  { id: "selfcheckout", name: "自助結帳機", desc: "結帳更快，滿意度上升", baseCost: 11000, maxLevel: 3, icon: "scan" },
+  { id: "selfcheckout", name: "自助結帳機", desc: "每級每分鐘多結帳 2 人、多開 1 條收銀線，滿意度上升", baseCost: 11000, maxLevel: 3, icon: "scan" },
 ];
 
 export type WeatherKind = "sunny" | "cloudy" | "rain" | "snow" | "fog";
