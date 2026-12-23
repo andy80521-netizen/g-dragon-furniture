@@ -192,6 +192,30 @@ export function HrPanel(props: {
   const pending = requests.filter((r) => r && r.status === "pending").slice(0, 30);
   const weeklyBenefit = benefitWeeklyCost(benefits);
 
+  // ---- 店長與團隊檢視（只整理名冊，不改任何員工資料） ----
+  const [showPeople, setShowPeople] = useState((props.focusNonce ?? 0) > 0);
+  const [showAllTeams, setShowAllTeams] = useState(false);
+  useEffect(() => { if ((props.focusNonce ?? 0) > 0) setShowPeople(true); }, [props.focusNonce]);
+  const teams = useMemo(() => {
+    const byBranch = new Map<string, Staff[]>();
+    for (const s of staff) byBranch.set(s.branchId, [...(byBranch.get(s.branchId) ?? []), s]);
+    return [...ownedBranches, "taipei-factory", "taipei-hq"].map((id) => {
+      const list = byBranch.get(id) ?? [];
+      const avg = (f: (s: Staff) => number) =>
+        list.length ? Math.round(list.reduce((a, s) => a + f(s), 0) / list.length) : 0;
+      const manager = list.find((s) => s.role === "manager") ?? [...list].sort((a, b) => (b.rank ?? 0) - (a.rank ?? 0))[0];
+      const performance = avg(staffPerformance), energy = avg((s) => s.energy), mood = avg((s) => s.mood);
+      const target = props.branchStaffTargets?.[id] ?? (ownedBranches.includes(id) ? STAFF_PER_BRANCH : 0);
+      const issues = [
+        list.length < target ? `缺 ${target - list.length} 人` : "", performance < 75 ? "績效偏低" : "",
+        energy < 55 ? "太累" : "", mood < 55 ? "士氣低" : "",
+      ].filter(Boolean);
+      return { id, city: branchCity(id), count: list.length, manager: manager?.name ?? "待補", first: manager?.id ?? list[0]?.id,
+        performance, energy, mood, issues };
+    }).sort((a, b) => b.issues.length - a.issues.length || a.performance - b.performance);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [staff, ownedBranches, props.branchStaffTargets, props.staffVersion]);
+
   // ---- 全部分店員工集中管理：人員缺失／績效低於 80／績效高於 90 ----
   const [centralTab, setCentralTab] = useState<"shortage" | "attendance" | "low" | "high">("attendance");
   const [perfBranch, setPerfBranch] = useState("all");
@@ -523,6 +547,38 @@ export function HrPanel(props: {
         </p>
       </DetailItem>
 
+      {/* 先看各店團隊；需要時才展開個人名單 */}
+      <section aria-label="各店團隊" className="rounded-3xl bg-white p-4 shadow-sm">
+        <h3 className="flex items-center gap-1.5 font-black text-[#17171c]"><Users size={18} />各店團隊</h3>
+        <p className="mt-1 text-xs text-slate-500">由店長帶團隊；這裡只看需要你處理的店。</p>
+        <div className="mt-2.5 flex flex-col gap-1.5">
+          {(showAllTeams ? teams : teams.slice(0, 6)).map((t) => (
+            <button key={t.id} type="button" aria-label={`查看${t.city}團隊的個人名單`}
+              onClick={() => { setBranchFilter(t.id); setPerfBranch(t.id); if (t.first) props.onSelectStaff(t.first); setShowPeople(true); }}
+              className={`min-h-12 rounded-2xl px-3 py-2 text-left ${t.issues.length ? "bg-[#fff7ed] ring-1 ring-[#fed7aa]" : "bg-slate-50"}`}>
+              <span className="flex items-baseline justify-between gap-2 text-sm font-black text-[#17171c]">
+                <span className="truncate">{t.city}・店長 {t.manager}</span>
+                <span className="shrink-0 text-xs text-slate-500">{t.count} 人</span>
+              </span>
+              <span className="block text-xs leading-relaxed text-slate-600">
+                績效 {t.performance}・體力 {t.energy}・心情 {t.mood}
+                {t.issues.length > 0 && <b className="text-[#9a3412]">・{t.issues.join("、")}</b>}
+              </span>
+            </button>
+          ))}
+        </div>
+        {teams.length > 6 && (
+          <button type="button" onClick={() => setShowAllTeams((v) => !v)}
+            className="mt-2 w-full rounded-2xl bg-slate-100 py-2.5 text-xs font-black text-slate-600">
+            {showAllTeams ? "只看前 6 隊" : `看全部 ${teams.length} 隊`}
+          </button>
+        )}
+        <button type="button" aria-expanded={showPeople} onClick={() => setShowPeople((v) => !v)}
+          className="mt-2 min-h-12 w-full rounded-2xl bg-[#17171c] px-3 py-3 text-sm font-black text-white">
+          {showPeople ? "收起個人管理" : `展開個人管理（面談 ${pending.length} 件・考勤・獎懲・福利）`}
+        </button>
+      </section>
+      {showPeople && (<>
       {/* 全部分店員工集中管理 */}
       <section aria-label="全部分店員工集中管理" className="rounded-3xl bg-[#17171c] p-4 text-white">
         <h3 className="flex items-center gap-1.5 font-black">
@@ -1183,6 +1239,7 @@ export function HrPanel(props: {
           </div>
         )}
       </section>
+      </>)}
     </div>
   );
 }
