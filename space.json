@@ -1,0 +1,8 @@
+{
+  "description": "A 3D startup simulation game about running an IKEA-style flat-pack furniture store, walking around the mall in third person, managing staff, earning money, upgrading, and expanding branches worldwide.",
+  "entry": "client/dist/index.html",
+  "name": "G-Dragon FURNITURE",
+  "platformVersion": 33,
+  "runtime": "typescript",
+  "slug": "g-dragon-furniture"
+}

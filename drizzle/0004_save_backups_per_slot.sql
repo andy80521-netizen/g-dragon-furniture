@@ -1,0 +1,1 @@
+ALTER TABLE save_backups ADD COLUMN slot TEXT NOT NULL DEFAULT 'sunny';

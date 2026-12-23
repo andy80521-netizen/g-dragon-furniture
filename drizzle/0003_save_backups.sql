@@ -1,0 +1,6 @@
+CREATE TABLE save_backups (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  state_json TEXT NOT NULL,
+  reason TEXT NOT NULL,
+  updated_at INTEGER NOT NULL
+);
