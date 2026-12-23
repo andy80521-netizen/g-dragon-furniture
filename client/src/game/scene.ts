@@ -5,6 +5,7 @@
 // Signage reads "G-Dragon FURNITURE" (never IKEA).
 import * as THREE from "three";
 import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
+import { Crowd, type CrowdLook } from "./crowd";
 import { INTERACTABLES, MAP_SCALE, ZONES, zoneAt, type WeatherKind, type ZoneId } from "./data";
 
 export interface SaleResult { converted: boolean; amount: number; productName: string }
@@ -12,7 +13,10 @@ export interface SceneCallbacks {
   onNear: (id: string | null) => void;
   onZone: (zoneId: ZoneId) => void;
   onCustomerEnter: () => void;
+  // 逛完後決定要不要買；要買的人才去排隊，輪到時才結帳
+  wantsToBuy: () => boolean;
   requestSale: () => SaleResult;
+  onCustomerGaveUp: () => void;
   onTrashCleaned?: () => void;
   onCustomerNear?: (near: boolean) => void;
   onThiefCaught?: () => void;
@@ -51,7 +55,11 @@ export interface SceneApi {
   // pitchCamera tilts it (positive = look up).
   rotateCamera: (dYaw: number) => void;
   pitchCamera: (dPitch: number) => void;
-  setPaused: (b: boolean) => void;
+  // simulate：畫面被工作站蓋住但仍在營業，客人照常走動、排隊、結帳
+  setPaused: (b: boolean, simulate?: boolean) => void;
+  setCheckout: (openLanes: number, secondsPerCustomer: number) => void;
+  clearCustomers: () => void;
+  getCrowd: () => { inStore: number; queueing: number; openLanes: number };
   setFootfall: (perMinute: number) => void;
   setStaff: (list: { id: number; zone: ZoneId; mode: StaffMode; role?: string }[]) => void;
   setPlayerMode: (mode: "manager" | "customer") => void;
@@ -5370,6 +5378,18 @@ export function createScene(canvas: HTMLCanvasElement, cb: SceneCallbacks): Scen
     browsesLeft: number;
     mystery?: boolean;
     cart?: THREE.Group;
+    // ---- 真實人數 ----
+    opts: PersonOpts;
+    look: CrowdLook;
+    dress: (body: THREE.Group) => void; // 帽子、圍巾等配件（完整模型才加）
+    light: { body: THREE.Group; legL: THREE.Mesh; legR: THREE.Mesh; armL: THREE.Mesh; armR: THREE.Mesh };
+    detailed: boolean;
+    hasCart: boolean;
+    bag: boolean;
+    laneIdx: number; // 排在哪一條收銀線，-1 = 沒在排
+    order: number;   // 排隊先後
+    waited: number;  // 已排隊秒數
+    patience: number;
   }
   // Products shoppers actually sit/lie on or use, aligned to the furniture
   const TRY_PRODUCTS = INTERACTABLES.filter((it) =>
@@ -5379,6 +5399,16 @@ export function createScene(canvas: HTMLCanvasElement, cb: SceneCallbacks): Scen
   const tryOccupied = new Set<string>();
   const SHIRTS = ["#c96f4a", "#7d9b76", "#7d9bb3", "#e3d5c3", "#a86a8a", "#5b7a99", "#d9a441", "#6b7280", "#8a9a5b", "#4a7a8a"];
   let footfallPerMinute = 6;
+  // 店內同時最多 100 位客人，每一位都是真的在店裡走動的個體。
+  const MAX_CUSTOMERS = 100;
+  const crowd = new Crowd(scene, MAX_CUSTOMERS + 1);
+  const CHECKOUT_FRONT_Z = 13.3 * MAP_SCALE;
+  const QUEUE_GAP = 1.9;
+  const QUEUE_MAX = 11; // 每條線最多排幾人，再長客人看一眼就走
+  const laneX = (li: number) => (18.6 + li * 1.8) * MAP_SCALE;
+  let openLanes = 1;
+  let serviceSeconds = 2;
+  let queueOrder = 0;
   let spawnTimer = 0.8;
   // Guided-route polyline (raw coords). Shoppers travel along it with a
   // personal lane offset, then step off to their display — nobody walks
@@ -5740,13 +5770,169 @@ export function createScene(canvas: HTMLCanvasElement, cb: SceneCallbacks): Scen
   let currentBranchId = "taipei";
   const regionLook = () => REGION_LOOKS[BRANCH_REGION[currentBranchId] ?? "europe"]!;
   const pickFrom = <T,>(arr: T[]) => arr[Math.floor(Math.random() * arr.length)]!;
+  let spawnCount = 0;
+  // 只有骨架、沒有模型的人：走動與姿勢照常計算，外觀由 Crowd 或
+  // 靠近時換上的完整模型負責。
+  function makeLightPerson(opts: PersonOpts): Person {
+    const group = new THREE.Group();
+    const body = new THREE.Group();
+    group.add(body);
+    group.scale.setScalar(0.97 + ((opts.seed ?? 0) % 5) * 0.02);
+    const limb = (x: number, y: number, tilt = 0) => {
+      const pivot = new THREE.Group();
+      pivot.position.set(x, y, 0);
+      pivot.rotation.z = tilt;
+      body.add(pivot);
+      const mesh = new THREE.Mesh(boxGeo(0.01, 0.01, 0.01));
+      mesh.visible = false;
+      pivot.add(mesh);
+      return mesh;
+    };
+    return { group, body, legL: limb(-0.125, 0.92), legR: limb(0.125, 0.92),
+      armL: limb(-0.335, 1.46, -0.11), armR: limb(0.335, 1.46, 0.11), walkPhase: Math.random() * 6 };
+  }
+  function addShoppingBag(body: THREE.Group) {
+    const bag = new THREE.Mesh(boxGeo(0.44, 0.56, 0.3), mat(YELLOW, 0.9, "stripe", BLUE));
+    bag.position.set(0.5, 0.52, 0.08);
+    body.add(bag);
+    for (const sx of [-1, 1]) {
+      const handle = part(body, torusGeo(0.11, 0.016, 8, 18), mat(BLUE, 0.7), 0.5 + sx * 0.1, 0.84, 0.08);
+      handle.rotation.y = Math.PI / 2;
+    }
+  }
+  // 換裝時保留位置、方向與目前姿勢，只替換身體。
+  function swapBody(c: Customer, next: Pick<Person, "body" | "legL" | "legR" | "armL" | "armR">) {
+    const p = c.person;
+    next.body.position.copy(p.body.position);
+    next.body.rotation.copy(p.body.rotation);
+    for (const key of ["legL", "legR", "armL", "armR"] as const)
+      next[key].parent!.rotation.copy(p[key].parent!.rotation);
+    p.body.removeFromParent();
+    p.group.add(next.body);
+    p.body = next.body;
+    p.legL = next.legL; p.legR = next.legR; p.armL = next.armL; p.armR = next.armR;
+  }
+  function setDetailed(c: Customer, on: boolean) {
+    if (c.detailed === on) return;
+    c.detailed = on;
+    if (on) {
+      const full = makePerson(c.opts);
+      c.dress(full.body);
+      if (c.bag) addShoppingBag(full.body);
+      swapBody(c, full);
+      if (c.hasCart) {
+        const cart = makeCartMesh();
+        const seed = c.opts.seed ?? 0;
+        const cols = ["#d6b48c", "#f2b8c6", "#a8c8e8", "#f7c948"];
+        for (let i = 0; i < 1 + (seed % 3); i++)
+          part(cart.items, boxGeo(0.52, 0.34, 0.42), mat(cols[(seed + i) % cols.length]!, 0.9, "cardboard"),
+            (i % 2 ? 0.22 : -0.22), 0.68 + Math.floor(i / 2) * 0.3, (i % 3 - 1) * 0.3);
+        c.cart = cart.group;
+        placeCart(c);
+        scene.add(cart.group);
+      }
+    } else {
+      const old = c.person.body;
+      swapBody(c, c.light);
+      disposeObject3D(old);
+      if (c.cart) { removeAndDispose(c.cart); c.cart = undefined; }
+    }
+  }
+  function placeCart(c: Customer) {
+    if (!c.cart) return;
+    const pp = c.person.group.position, ry = c.person.group.rotation.y;
+    c.cart.position.set(pp.x + Math.sin(ry) * 0.95, 0, pp.z + Math.cos(ry) * 0.95);
+    c.cart.rotation.y = ry;
+    c.cart.visible = c.state !== "try" && c.person.group.visible;
+  }
+  function removeCustomer(i: number) {
+    const c = customers[i]!;
+    if (c.tryId) tryOccupied.delete(c.tryId);
+    setDetailed(c, false);
+    removeAndDispose(c.person.group);
+    customers.splice(i, 1);
+  }
+  const customerDist = (c: Customer) =>
+    Math.hypot(c.person.group.position.x - playerPos.x, c.person.group.position.z - playerPos.y);
+  // 最靠近玩家的幾位用完整模型，其餘用輕量模型；人數不因畫質改變。
+  let detailTimer = 0;
+  function updateCrowdLook(dt: number) {
+    detailTimer -= dt;
+    if (detailTimer <= 0) {
+      detailTimer = 0.25;
+      const budget = quality === "smooth" ? 6 : quality === "balanced" ? 10 : 14;
+      const ranked = customers.filter((c) => c.person.group.visible)
+        .map((c) => ({ c, d: customerDist(c) - (c.detailed ? 3 : 0) }))
+        .sort((a, b) => a.d - b.d);
+      const wanted = new Set(ranked.slice(0, budget).filter((x) => x.d < 24).map((x) => x.c));
+      for (const c of customers) if (c.detailed && !wanted.has(c)) setDetailed(c, false);
+      let built = 0;
+      for (const c of wanted) if (!c.detailed && built < 2) { setDetailed(c, true); built += 1; }
+    }
+    crowd.begin();
+    for (const c of customers) {
+      if (c.detailed || !c.person.group.visible) continue;
+      c.person.group.updateMatrixWorld(true);
+      crowd.add(c.person, c.person.group, c.look, c.bag, c.hasCart && c.state !== "try");
+    }
+    crowd.end();
+  }
+  // 逛的地方：先找沒人用的展示品；都有人用時，到各區貨架前看商品。
+  const BROWSE_ZONES = ZONES.filter((z) =>
+    ["bedroom", "kitchen", "kids", "living", "office", "bathroom", "lighting", "market", "warehouse"].includes(z.id));
+  function pickDestination(c: Customer | null): Pick<Customer, "tryId" | "tryPose" | "trySpot" | "tryName"> & { x: number; z: number } {
+    if (c?.tryId) tryOccupied.delete(c.tryId);
+    const free = TRY_PRODUCTS.filter((it) => !tryOccupied.has(it.id)
+      && (isTaipeiBranch || (it.id !== "originHall" && it.id !== "originProcess")));
+    if (free.length && Math.random() < 0.7) {
+      const it = free[Math.floor(Math.random() * free.length)]!;
+      tryOccupied.add(it.id);
+      return { x: it.x, z: it.z, tryId: it.id, tryPose: it.pose, trySpot: it.spot, tryName: it.name };
+    }
+    const z = BROWSE_ZONES[Math.floor(Math.random() * BROWSE_ZONES.length)]!;
+    const spot = nearestFreePoint(z.x1 + 5 + Math.random() * (z.x2 - z.x1 - 10), z.z1 + 5 + Math.random() * (z.z2 - z.z1 - 10));
+    return { x: spot.x, z: spot.y, tryId: undefined, tryPose: undefined, trySpot: undefined, tryName: undefined };
+  }
+  const nearText = (c: Customer, text: string, color?: string) => {
+    if (customerDist(c) < 40) floatText(text, c.person.group.position.x, c.person.group.position.z, color);
+  };
+  function leaveStore(c: Customer) {
+    c.laneIdx = -1;
+    c.state = "leave";
+    c.path = [
+      ...findPath(c.person.group.position.x, c.person.group.position.z,
+        22.5 * MAP_SCALE + c.lane, 26 * MAP_SCALE, c.lane),
+      new THREE.Vector2(22.5 * MAP_SCALE + (Math.random() - 0.5) * 9, 36 * MAP_SCALE),
+    ];
+  }
+  const laneQueue = (li: number) =>
+    customers.filter((o) => o.laneIdx === li).sort((a, b) => a.order - b.order);
+  function joinQueue(c: Customer): boolean {
+    let best = 0, bestLen = Infinity;
+    for (let li = 0; li < openLanes; li++) {
+      const len = laneQueue(li).length;
+      if (len < bestLen) { best = li; bestLen = len; }
+    }
+    if (bestLen >= QUEUE_MAX) return false;
+    c.laneIdx = best;
+    c.order = ++queueOrder;
+    c.state = "queue";
+    c.wait = -1;
+    c.path = findPath(c.person.group.position.x, c.person.group.position.z,
+      laneX(best), CHECKOUT_FRONT_Z + bestLen * QUEUE_GAP, c.lane);
+    return true;
+  }
+  function giveUp(c: Customer) {
+    cb.onCustomerGaveUp();
+    nearText(c, "排太久，先走了", "#b91c1c");
+    leaveStore(c);
+  }
   function spawnCustomer(mystery = false) {
-    const customerCap = quality === "smooth" ? 10 : quality === "balanced" ? 13 : 16;
-    if (customers.length >= customerCap && !mystery) return;
+    if (customers.length >= MAX_CUSTOMERS && !mystery) return;
     const seed = Math.floor(Math.random() * 1000);
     const look = regionLook();
     const female = !mystery && Math.random() < 0.52;
-    const p = makePerson({
+    const opts: PersonOpts = {
       shirt: mystery ? "#17171c" : pickFrom(look.shirts),
       pants: pickFrom(look.pants),
       skin: pickFrom(look.skin),
@@ -5757,63 +5943,54 @@ export function createScene(canvas: HTMLCanvasElement, cb: SceneCallbacks): Scen
       seed,
       female,
       skirt: female && Math.random() < look.skirtChance + 0.35,
-    });
+    };
+    const accessory = !mystery && Math.random() < look.accessoryChance ? look.accessory : "none";
+    const accessoryColor = accessory === "cap" ? pickFrom(["#17171c", "#dc2626", "#2563eb", "#ec6fa5", "#ffffff"])
+      : pickFrom(["#881337", "#14532d", "#b45309", "#334155", "#ec6fa5"]);
     // 地區穿著配件：棒球帽／圍巾／寬簷帽隨機
-    if (!mystery && Math.random() < look.accessoryChance) {
-      if (look.accessory === "cap") {
-        const capCol = pickFrom(["#17171c", "#dc2626", "#2563eb", "#ec6fa5", "#ffffff"]);
-        part(p.body, sphGeo(0.225, 20, 12), mat(capCol, 0.8, "fabric"), 0, 1.96, -0.01, 0.98, 0.72, 1);
-        part(p.body, cylGeo(0.15, 0.175, 0.028, 18), mat(capCol, 0.8, "fabric"), 0, 1.92, 0.24, 1.15, 1, 1.3);
-      } else if (look.accessory === "scarf") {
-        const scarf = part(p.body, torusGeo(0.13, 0.045, 10, 22),
-          mat(pickFrom(["#881337", "#14532d", "#b45309", "#334155", "#ec6fa5"]), 0.92, "fabric"), 0, 1.56, 0.03);
+    const dress = (body: THREE.Group) => {
+      if (accessory === "cap") {
+        const capCol = accessoryColor;
+        part(body, sphGeo(0.225, 20, 12), mat(capCol, 0.8, "fabric"), 0, 1.96, -0.01, 0.98, 0.72, 1);
+        part(body, cylGeo(0.15, 0.175, 0.028, 18), mat(capCol, 0.8, "fabric"), 0, 1.92, 0.24, 1.15, 1, 1.3);
+      } else if (accessory === "scarf") {
+        const scarf = part(body, torusGeo(0.13, 0.045, 10, 22),
+          mat(accessoryColor, 0.92, "fabric"), 0, 1.56, 0.03);
         scarf.rotation.x = 1.2;
-        part(p.body, boxGeo(0.13, 0.34, 0.04), mat("#881337", 0.92, "fabric"), 0.1, 1.32, 0.19);
-      } else if (look.accessory === "hat") {
-        part(p.body, cylGeo(0.34, 0.36, 0.03, 24), mat("#e8d8b0", 0.9, "fabric"), 0, 1.98, 0);
-        part(p.body, cylGeo(0.19, 0.21, 0.16, 20), mat("#e8d8b0", 0.9, "fabric"), 0, 2.05, 0);
-        part(p.body, cylGeo(0.215, 0.215, 0.05, 20), mat("#ec6fa5", 0.85, "fabric"), 0, 1.99, 0);
+        part(body, boxGeo(0.13, 0.34, 0.04), mat("#881337", 0.92, "fabric"), 0.1, 1.32, 0.19);
+      } else if (accessory === "hat") {
+        part(body, cylGeo(0.34, 0.36, 0.03, 24), mat("#e8d8b0", 0.9, "fabric"), 0, 1.98, 0);
+        part(body, cylGeo(0.19, 0.21, 0.16, 20), mat("#e8d8b0", 0.9, "fabric"), 0, 2.05, 0);
+        part(body, cylGeo(0.215, 0.215, 0.05, 20), mat("#ec6fa5", 0.85, "fabric"), 0, 1.99, 0);
       }
-    }
     if (mystery) {
       // sunglasses + clipboard: the mystery shopper is rating the store
-      addBox(p.body, 0.34, 0.09, 0.05, "#111827", 0, 1.87, 0.2, { rough: 0.25 });
-      const board = addBox(p.body, 0.34, 0.46, 0.04, "#b45309", -0.42, 1.05, 0.22, { tex: "wood" });
+      addBox(body, 0.34, 0.09, 0.05, "#111827", 0, 1.87, 0.2, { rough: 0.25 });
+      const board = addBox(body, 0.34, 0.46, 0.04, "#b45309", -0.42, 1.05, 0.22, { tex: "wood" });
       board.rotation.x = -0.25;
-      addBox(p.body, 0.28, 0.38, 0.02, "#ffffff", -0.42, 1.06, 0.25, { shadow: false });
+      addBox(body, 0.28, 0.38, 0.02, "#ffffff", -0.42, 1.06, 0.25, { shadow: false });
     }
+    };
+    const p = makeLightPerson(opts);
     // Entrance lanes: entering shoppers keep to one side in staggered
     // files, leaving shoppers use the other side — no head-on door jam.
-    const lane = -1.9 + (customers.length % 3) * 1.55 + (Math.random() - 0.5) * 0.5;
+    const lane = -1.9 + (spawnCount++ % 3) * 1.55 + (Math.random() - 0.5) * 0.5;
     p.group.position.set(-22.5 * MAP_SCALE + lane, 0, 34 * MAP_SCALE);
     scene.add(p.group);
-    // Pick a display nobody else is heading to, so shoppers spread out
-    // across the whole store instead of stacking on one sofa.
-    const available = TRY_PRODUCTS.filter((it) =>
-      isTaipeiBranch || (it.id !== "originHall" && it.id !== "originProcess"));
-    const free = available.filter((it) => !tryOccupied.has(it.id));
-    const pool = free.length ? free : available;
-    const product = pool[Math.floor(Math.random() * pool.length)]!;
-    tryOccupied.add(product.id);
+    const dest = pickDestination(null);
     const path = [
       new THREE.Vector2(-22.5 * MAP_SCALE + lane, 26 * MAP_SCALE),
-      ...findPath(-22.5 * MAP_SCALE + lane, 26 * MAP_SCALE, product.x, product.z, lane),
+      ...findPath(-22.5 * MAP_SCALE + lane, 26 * MAP_SCALE, dest.x, dest.z, lane),
     ];
-    let cart: THREE.Group | undefined;
-    if (!mystery && Math.random() < 0.45) {
-      const c = makeCartMesh();
-      cart = c.group;
-      const cols = ["#d6b48c", "#f2b8c6", "#a8c8e8", "#f7c948"];
-      const nItems = 1 + Math.floor(Math.random() * 3);
-      for (let i = 0; i < nItems; i++)
-        part(c.items, boxGeo(0.52, 0.34, 0.42), mat(cols[(seed + i) % cols.length]!, 0.9, "cardboard"),
-          (i % 2 ? 0.22 : -0.22), 0.68 + Math.floor(i / 2) * 0.3, (i % 3 - 1) * 0.3);
-      scene.add(cart);
-    }
     customers.push({
       person: p, path, state: "walk", wait: 0, lane,
-      tryId: product.id, tryPose: product.pose, trySpot: product.spot, tryName: product.name,
-      browsesLeft: Math.random() < 0.55 ? 1 : 0, mystery, cart,
+      tryId: dest.tryId, tryPose: dest.tryPose, trySpot: dest.trySpot, tryName: dest.tryName,
+      browsesLeft: Math.random() < 0.55 ? 1 : 0, mystery, opts, dress,
+      look: { shirt: opts.shirt, pants: opts.pants, skin: opts.skin ?? "#f2c49b", hair: opts.hair ?? "#3b2a20",
+        longHair: opts.hairStyle === 2, skirt: opts.skirt === true },
+      light: { body: p.body, legL: p.legL, legR: p.legR, armL: p.armL, armR: p.armR },
+      detailed: false, hasCart: !mystery && Math.random() < 0.45, bag: false,
+      laneIdx: -1, order: 0, waited: 0, patience: 45 + Math.random() * 35,
     });
     if (mystery) floatText("神秘顧客進店評鑑中…", p.group.position.x, p.group.position.z, "#7c3aed");
     cb.onCustomerEnter();
@@ -5893,6 +6070,8 @@ export function createScene(canvas: HTMLCanvasElement, cb: SceneCallbacks): Scen
   const joy = { x: 0, y: 0 };
   const keys = new Set<string>();
   let paused = false;
+  let simulateHidden = false;
+  let simLast = performance.now();
   const onKeyDown = (e: KeyboardEvent) => { keys.add(e.key.toLowerCase()); };
   const onKeyUp = (e: KeyboardEvent) => { keys.delete(e.key.toLowerCase()); };
   window.addEventListener("keydown", onKeyDown);
@@ -6231,6 +6410,154 @@ export function createScene(canvas: HTMLCanvasElement, cb: SceneCallbacks): Scen
     }
   }
 
+  function updateCustomers(dt: number) {
+    spawnTimer -= dt;
+    if (spawnTimer <= 0) {
+      const doorBusy = customers.some((c) =>
+        Math.hypot(c.person.group.position.x + 22.5 * MAP_SCALE, c.person.group.position.z - 34 * MAP_SCALE) < 1.8);
+      if (doorBusy) {
+        spawnTimer = 0.25; // retry shortly, entrance is crowded
+      } else {
+        spawnCustomer();
+        const base = 60 / Math.max(0.5, footfallPerMinute);
+        spawnTimer = base * (0.55 + Math.random() * 0.9);
+      }
+    }
+    for (let i = customers.length - 1; i >= 0; i--) {
+      const c = customers[i]!;
+      // Distance culling: shoppers deep in the mall are not drawn while
+      // the player is inside the HQ/boss office (and vice versa).
+      c.person.group.visible = personVisibleAt(
+        c.person.group.position.x, c.person.group.position.z);
+      if (c.state === "walk" || c.state === "leave") {
+        const target = c.path[0];
+        if (!target) {
+          if (c.state === "walk" && c.trySpot) {
+            // step onto the product itself and use it for real
+            c.state = "try";
+            c.wait = 4.5 + Math.random() * 3.5;
+            c.person.group.position.set(c.trySpot.x, c.trySpot.y, c.trySpot.z);
+            c.person.group.rotation.y = c.trySpot.face;
+            nearText(c, `試用中：${c.tryName ?? "商品"}`, "#17171c");
+          } else if (c.state === "walk") { c.state = "browse"; c.wait = 4 + Math.random() * 6; }
+          else {
+            removeCustomer(i);
+            continue;
+          }
+        } else if (moveToward(c.person, target, 4.7, dt, true, () => {
+            const dest = c.path[c.path.length - 1] ?? target;
+            const pos = c.person.group.position;
+            c.lane = c.lane >= 0 ? -Math.abs(c.lane) - 0.7 : Math.abs(c.lane) + 0.7;
+            c.path = findPath(pos.x, pos.z, dest.x, dest.y, c.lane);
+          })) {
+          c.path.shift();
+        }
+        placeCart(c);
+      } else if (c.state === "try") {
+        const person = c.person;
+        const t = Math.min(1, (7 - c.wait) / 0.5);
+        const ease = Math.sin(Math.max(0, t) * Math.PI / 2);
+        if (c.tryPose === "sit") {
+          (person.legL.parent as THREE.Group).rotation.x = -1.08 * ease;
+          (person.legR.parent as THREE.Group).rotation.x = -1.08 * ease;
+          person.body.rotation.x = 0.06 * ease;
+          (person.armL.parent as THREE.Group).rotation.x = -0.35 * ease;
+          (person.armR.parent as THREE.Group).rotation.x = -0.35 * ease + Math.sin(elapsed * 2.2) * 0.08;
+        } else if (c.tryPose === "lie") {
+          person.body.rotation.x = -1.42 * ease;
+          person.body.position.y = 0.12 * ease;
+          (person.armL.parent as THREE.Group).rotation.x = -0.25 * ease;
+          (person.armR.parent as THREE.Group).rotation.x = -0.25 * ease;
+        } else if (c.tryPose === "work") {
+          (person.armL.parent as THREE.Group).rotation.x = -0.85 + Math.sin(elapsed * 7) * 0.4;
+          (person.armR.parent as THREE.Group).rotation.x = -0.85 - Math.sin(elapsed * 7) * 0.4;
+          person.body.rotation.x = 0.2 * ease;
+        } else {
+          (person.armR.parent as THREE.Group).rotation.z = -1.9 * ease;
+          (person.armR.parent as THREE.Group).rotation.x = Math.sin(elapsed * 5) * 0.3;
+          person.body.rotation.x = 0.08 * ease;
+        }
+        c.wait -= dt;
+        if (c.wait <= 0) {
+          // get up, restore posture, head to checkout
+          person.group.position.y = 0;
+          person.body.rotation.x = 0;
+          person.body.position.y = 0;
+          (person.legL.parent as THREE.Group).rotation.x = 0;
+          (person.legR.parent as THREE.Group).rotation.x = 0;
+          (person.armR.parent as THREE.Group).rotation.z = 0.11;
+          if (c.tryId) { tryOccupied.delete(c.tryId); c.tryId = undefined; }
+          c.state = "browse";
+          c.wait = 0.6;
+        }
+      } else if (c.state === "browse") {
+        animatePerson(c.person, dt, false);
+        c.wait -= dt;
+        if (c.wait <= 0) {
+          if (c.browsesLeft > 0) {
+            // wander to a second, unoccupied display before checkout
+            c.browsesLeft -= 1;
+            const dest = pickDestination(c);
+            c.tryId = dest.tryId; c.tryPose = dest.tryPose;
+            c.trySpot = dest.trySpot; c.tryName = dest.tryName;
+            c.path = findPath(c.person.group.position.x, c.person.group.position.z, dest.x, dest.z, c.lane);
+            c.state = "walk";
+          } else if (!c.mystery && !cb.wantsToBuy()) {
+            leaveStore(c); // 只逛不買
+          } else if (!joinQueue(c)) giveUp(c);
+        }
+      } else if (c.state === "queue") {
+        c.waited += dt;
+        // 換班後收銀線變少：改排還開著的線
+        if (c.laneIdx >= openLanes && !joinQueue(c)) { giveUp(c); continue; }
+        const index = laneQueue(c.laneIdx).indexOf(c);
+        const target = c.path[0];
+        if (target) {
+          if (moveToward(c.person, target, 4.7, dt, true, () => {
+            const dest = c.path[c.path.length - 1] ?? target;
+            const pos = c.person.group.position;
+            c.path = findPath(pos.x, pos.z, dest.x, dest.y, c.lane);
+          })) c.path.shift();
+          placeCart(c);
+        } else {
+          animatePerson(c.person, dt, false);
+          const pos = c.person.group.position;
+          const spotZ = CHECKOUT_FRONT_Z + index * QUEUE_GAP;
+          if (Math.hypot(pos.x - laneX(c.laneIdx), pos.z - spotZ) > 1.1)
+            c.path = [new THREE.Vector2(laneX(c.laneIdx), spotZ)]; // 往前遞補
+          else c.person.group.rotation.y = Math.PI;
+        }
+        if (index > 0) {
+          if (c.waited > c.patience) giveUp(c);
+          continue;
+        }
+        // 排到第一位：依收銀線的結帳速度處理
+        if (c.wait < 0) {
+          if (Math.abs(c.person.group.position.z - CHECKOUT_FRONT_Z) < 2.4 &&
+              Math.abs(c.person.group.position.x - laneX(c.laneIdx)) < 2.4)
+            c.wait = Math.max(0.4, serviceSeconds - 0.5);
+          continue;
+        }
+        c.wait -= dt;
+        if (c.wait <= 0) {
+          const sale = cb.requestSale();
+          if (sale.converted) {
+            nearText(c, `+A$${sale.amount.toLocaleString()}`);
+            c.bag = true;
+            if (c.detailed) addShoppingBag(c.person.body);
+          }
+          leaveStore(c);
+        }
+      }
+    }
+  }
+  // 畫面再慢，客人也照真實時間行動：慢的時候一次多算幾小步。
+  function stepCustomers(seconds: number) {
+    const total = Math.min(1.2, seconds);
+    const steps = Math.max(1, Math.ceil(total / 0.05));
+    for (let i = 0; i < steps; i++) updateCustomers(total / steps);
+  }
+
   function endPose() {
     poseTimer = 0;
     poseKind = null;
@@ -6437,6 +6764,13 @@ export function createScene(canvas: HTMLCanvasElement, cb: SceneCallbacks): Scen
     // behind an open panel saturated the main thread on phones — tapping
     // 物流送貨 (delivery panel) froze/killed the webview. ~4fps backdrop
     // keeps the scene visible while panels stay responsive.
+    // 體驗職位時畫面被工作站蓋住，但店照常營業：客人繼續走動與結帳。
+    if (paused && simulateHidden) {
+      if (frameCount % 4 === 0) {
+        try { stepCustomers((now - simLast) / 1000); separatePeople(); } catch { /* 下一格再試 */ }
+        simLast = now;
+      }
+    } else simLast = now;
     if (paused && frameCount % 15 !== 0) { last = now; return; }
     const rawDt = Math.max(0.001, (now - last) / 1000);
     const dt = Math.min(0.05, rawDt);
@@ -6584,176 +6918,7 @@ export function createScene(canvas: HTMLCanvasElement, cb: SceneCallbacks): Scen
         } else ring.visible = false;
         if (beacon.visible) beaconArrow.position.y = 3.4 + Math.sin(elapsed * 3.5) * 0.35;
 
-        spawnTimer -= dt;
-        if (spawnTimer <= 0) {
-          const doorBusy = customers.some((c) =>
-            Math.hypot(c.person.group.position.x + 22.5 * MAP_SCALE, c.person.group.position.z - 30 * MAP_SCALE) < 4.5);
-          if (doorBusy) {
-            spawnTimer = 0.8; // retry shortly, entrance is crowded
-          } else {
-            spawnCustomer();
-            const base = 60 / Math.max(0.5, footfallPerMinute);
-            spawnTimer = base * (0.55 + Math.random() * 0.9);
-          }
-        }
-        for (let i = customers.length - 1; i >= 0; i--) {
-          const c = customers[i]!;
-          // Distance culling: shoppers deep in the mall are not drawn while
-          // the player is inside the HQ/boss office (and vice versa).
-          c.person.group.visible = personVisibleAt(
-            c.person.group.position.x, c.person.group.position.z);
-          if (c.state === "walk" || c.state === "leave") {
-            const target = c.path[0];
-            if (!target) {
-              if (c.state === "walk" && c.trySpot) {
-                // step onto the product itself and use it for real
-                c.state = "try";
-                c.wait = 4.5 + Math.random() * 3.5;
-                c.person.group.position.set(c.trySpot.x, c.trySpot.y, c.trySpot.z);
-                c.person.group.rotation.y = c.trySpot.face;
-                floatText(`試用中：${c.tryName ?? "商品"}`, c.trySpot.x, c.trySpot.z, "#17171c");
-              } else if (c.state === "walk") { c.state = "browse"; c.wait = 2.5 + Math.random() * 4; }
-              else {
-                if (c.tryId) tryOccupied.delete(c.tryId);
-                if (c.cart) removeAndDispose(c.cart);
-                removeAndDispose(c.person.group); customers.splice(i, 1);
-              }
-            } else if (moveToward(c.person, target, 4.7, dt, true, () => {
-                const dest = c.path[c.path.length - 1] ?? target;
-                const pos = c.person.group.position;
-                c.lane = c.lane >= 0 ? -Math.abs(c.lane) - 0.7 : Math.abs(c.lane) + 0.7;
-                c.path = findPath(pos.x, pos.z, dest.x, dest.y, c.lane);
-              })) {
-              c.path.shift();
-            }
-            if (c.cart) {
-              const pp = c.person.group.position;
-              const ry = c.person.group.rotation.y;
-              c.cart.position.set(pp.x + Math.sin(ry) * 0.95, 0, pp.z + Math.cos(ry) * 0.95);
-              c.cart.rotation.y = ry;
-              c.cart.visible = c.state !== "try";
-            }
-          } else if (c.state === "try") {
-            const person = c.person;
-            const t = Math.min(1, (7 - c.wait) / 0.5);
-            const ease = Math.sin(Math.max(0, t) * Math.PI / 2);
-            if (c.tryPose === "sit") {
-              (person.legL.parent as THREE.Group).rotation.x = -1.08 * ease;
-              (person.legR.parent as THREE.Group).rotation.x = -1.08 * ease;
-              person.body.rotation.x = 0.06 * ease;
-              (person.armL.parent as THREE.Group).rotation.x = -0.35 * ease;
-              (person.armR.parent as THREE.Group).rotation.x = -0.35 * ease + Math.sin(elapsed * 2.2) * 0.08;
-            } else if (c.tryPose === "lie") {
-              person.body.rotation.x = -1.42 * ease;
-              person.body.position.y = 0.12 * ease;
-              (person.armL.parent as THREE.Group).rotation.x = -0.25 * ease;
-              (person.armR.parent as THREE.Group).rotation.x = -0.25 * ease;
-            } else if (c.tryPose === "work") {
-              (person.armL.parent as THREE.Group).rotation.x = -0.85 + Math.sin(elapsed * 7) * 0.4;
-              (person.armR.parent as THREE.Group).rotation.x = -0.85 - Math.sin(elapsed * 7) * 0.4;
-              person.body.rotation.x = 0.2 * ease;
-            } else {
-              (person.armR.parent as THREE.Group).rotation.z = -1.9 * ease;
-              (person.armR.parent as THREE.Group).rotation.x = Math.sin(elapsed * 5) * 0.3;
-              person.body.rotation.x = 0.08 * ease;
-            }
-            c.wait -= dt;
-            if (c.wait <= 0) {
-              // get up, restore posture, head to checkout
-              person.group.position.y = 0;
-              person.body.rotation.x = 0;
-              person.body.position.y = 0;
-              (person.legL.parent as THREE.Group).rotation.x = 0;
-              (person.legR.parent as THREE.Group).rotation.x = 0;
-              (person.armR.parent as THREE.Group).rotation.z = 0.11;
-              if (c.tryId) { tryOccupied.delete(c.tryId); c.tryId = undefined; }
-              c.state = "browse";
-              c.wait = 0.6;
-            }
-          } else if (c.state === "browse") {
-            animatePerson(c.person, dt, false);
-            c.wait -= dt;
-            if (c.wait <= 0) {
-              if (c.browsesLeft > 0) {
-                // wander to a second, unoccupied display before checkout
-                c.browsesLeft -= 1;
-                const free = TRY_PRODUCTS.filter((it) => !tryOccupied.has(it.id) && (isTaipeiBranch || (it.id !== "originHall" && it.id !== "originProcess")));
-                if (free.length) {
-                  const product = free[Math.floor(Math.random() * free.length)]!;
-                  tryOccupied.add(product.id);
-                  c.tryId = product.id; c.tryPose = product.pose;
-                  c.trySpot = product.spot; c.tryName = product.name;
-                  c.path = findPath(c.person.group.position.x, c.person.group.position.z, product.x, product.z, c.lane);
-                  c.state = "walk";
-                } else c.browsesLeft = 0;
-              }
-              if (c.state === "browse") {
-                // Join the shortest of six checkout lanes, in a spaced slot
-                // behind whoever is already queueing there.
-                const laneCounts = [0, 0, 0, 0, 0, 0];
-                for (const o of customers) if (o.state === "queue" && o !== c) {
-                  const li = Math.round((o.person.group.position.x / MAP_SCALE - 18.6) / 1.8);
-                  if (li >= 0 && li < 6) laneCounts[li] = (laneCounts[li] ?? 0) + 1;
-                }
-                let laneIdx = 0;
-                for (let li = 1; li < 6; li++) if ((laneCounts[li] ?? 0) < (laneCounts[laneIdx] ?? 0)) laneIdx = li;
-                const qx = (18.6 + laneIdx * 1.8) * MAP_SCALE;
-                const slot = laneCounts[laneIdx] ?? 0;
-                c.path = findPath(c.person.group.position.x, c.person.group.position.z,
-                  qx, (13.3 + slot * 0.85) * MAP_SCALE, c.lane);
-                c.state = "queue";
-                c.wait = -1;
-              }
-            }
-          } else if (c.state === "queue") {
-            const target = c.path[0];
-            if (target) {
-              if (moveToward(c.person, target, 4.7, dt, true, () => {
-                const dest = c.path[c.path.length - 1] ?? target;
-                const pos = c.person.group.position;
-                c.lane = c.lane >= 0 ? -Math.abs(c.lane) - 0.7 : Math.abs(c.lane) + 0.7;
-                c.path = findPath(pos.x, pos.z, dest.x, dest.y, c.lane);
-              })) c.path.shift();
-            } else if (c.wait === -1) {
-              c.wait = 1.4 + Math.random();
-              c.person.group.rotation.y = Math.PI;
-            } else {
-              animatePerson(c.person, dt, false);
-              // shuffle forward when the shopper ahead has left the lane
-              const ahead = customers.some((o) => o !== c && o.state === "queue" && !o.path.length &&
-                Math.abs(o.person.group.position.x - c.person.group.position.x) < 2.2 &&
-                o.person.group.position.z < c.person.group.position.z - 0.8);
-              if (ahead) {
-                c.wait = Math.max(c.wait, 0.9);
-                const frontZ = 13.3 * MAP_SCALE;
-                if (c.person.group.position.z > frontZ + 1.4) {
-                  c.path = [new THREE.Vector2(c.person.group.position.x, c.person.group.position.z - 2.4)];
-                  c.wait = -1;
-                }
-              }
-              c.wait -= dt;
-              if (c.wait <= 0) {
-                const sale = cb.requestSale();
-                if (sale.converted) {
-                  floatText(`+A$${sale.amount.toLocaleString()}`, c.person.group.position.x, c.person.group.position.z);
-                  const bag = new THREE.Mesh(boxGeo(0.44, 0.56, 0.3), mat(YELLOW, 0.9, "stripe", BLUE));
-                  bag.position.set(0.5, 0.52, 0.08);
-                  c.person.body.add(bag);
-                  for (const sx of [-1, 1]) {
-                    const handle = part(c.person.body, torusGeo(0.11, 0.016, 8, 18), mat(BLUE, 0.7), 0.5 + sx * 0.1, 0.84, 0.08);
-                    handle.rotation.y = Math.PI / 2;
-                  }
-                }
-                c.path = [
-                  ...findPath(c.person.group.position.x, c.person.group.position.z,
-                    22.5 * MAP_SCALE + c.lane, 26 * MAP_SCALE, c.lane),
-                  new THREE.Vector2(22.5 * MAP_SCALE + (Math.random() - 0.5) * 9, 36 * MAP_SCALE),
-                ];
-                c.state = "leave";
-              }
-            }
-          }
-        }
+        stepCustomers(rawDt);
 
         if (persuadeTimer > 0) persuadeTimer -= dt;
         // weather particles: rain slants, snow drifts, clouds sail by
@@ -7107,6 +7272,7 @@ export function createScene(canvas: HTMLCanvasElement, cb: SceneCallbacks): Scen
         Math.cos(lookYaw) * Math.cos(lookPitch),
       );
       camera.lookAt(camTargetV.copy(camera.position).add(lookDirV));
+      updateCrowdLook(rawDt);
       renderer.render(scene, camera);
       frameErrorCount = 0;
     } catch (err) {
@@ -7132,7 +7298,12 @@ export function createScene(canvas: HTMLCanvasElement, cb: SceneCallbacks): Scen
     setMove(x, y) { joy.x = x; joy.y = y; },
     rotateCamera(dYaw) { lookYaw += dYaw; },
     pitchCamera(dPitch) { lookPitch = THREE.MathUtils.clamp(lookPitch + dPitch, -1.05, 1.05); },
-    setPaused(b) { paused = b; },
+    setPaused(b, simulate = false) { paused = b; simulateHidden = simulate; },
+    setCheckout(lanes, seconds) { openLanes = Math.max(1, Math.min(6, Math.trunc(lanes))); serviceSeconds = seconds; },
+    clearCustomers() { while (customers.length) removeCustomer(customers.length - 1); },
+    getCrowd() {
+      return { inStore: customers.length, queueing: customers.filter((c) => c.laneIdx >= 0).length, openLanes };
+    },
     setFootfall(perMinute) { footfallPerMinute = perMinute; },
     setStaff(list) {
       const active = new Set(list.map((i) => i.id));
@@ -7363,6 +7534,7 @@ export function createScene(canvas: HTMLCanvasElement, cb: SceneCallbacks): Scen
           if (cust.person.group.position.z < -64) {
             cust.person.group.position.set(-22.5 * MAP_SCALE, 0, 26 * MAP_SCALE);
             cust.state = "leave";
+            cust.laneIdx = -1;
             cust.path = [new THREE.Vector2(-22.5 * MAP_SCALE, 34 * MAP_SCALE)];
             cust.browsesLeft = 0;
             if (cust.tryId) tryOccupied.delete(cust.tryId);

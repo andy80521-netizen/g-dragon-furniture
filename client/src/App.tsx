@@ -1150,8 +1150,6 @@ export function App() {
   const lastTickMsRef = useRef(Date.now());
   // 光影預覽只改畫面，不動時鐘與天氣（ticks = 關閉面板後還要顯示幾個 tick）
   const previewRef = useRef<{ hour?: number; weather?: WeatherKind; ticks: number } | null>(null);
-  // 應到客人與畫面上實際進店客人的差額，由背景客流補足
-  const flowRef = useRef({ expected: 0, seen: 0 });
   const solvingRef = useRef<{ shift: string; checkout: number | null; stock: number | null }>(
     { shift: "", checkout: null, stock: null });
   const challengeRef = useRef<ChallengeState | null>(null);
@@ -1709,13 +1707,10 @@ export function App() {
     };
   }, []);
   const footfall = useCallback(() => footfallBreakdown().value, [footfallBreakdown]);
-  // 現場成交一位客人。畫面上的客人與背景客流共用同一套規則：成交率
-  // 受人手、庫存、滿意度影響，結帳能力不足時排隊的客人會離開。
-  const sellOne = (background: boolean): { converted: boolean; amount: number; productName: string } => {
+  // 輪到櫃檯的客人結帳。每一筆都來自店裡真的在排隊的客人。
+  const sellOne = (): { converted: boolean; amount: number; productName: string } => {
     const g = gameRef.current;
     const none = { converted: false, amount: 0, productName: "" };
-    const flow = footfallBreakdown();
-    if (Math.random() > flow.conversion * flow.checkout) return none;
     const available = INITIAL_PRODUCTS.filter((p) => (g.stock[p.id] ?? 0) > 0);
     if (!available.length) return none;
     const weights = available.map((p) => p.popularity * (0.65 + (g.ratings[p.id] ?? 3) * 0.18)
@@ -1735,12 +1730,10 @@ export function App() {
     todayRef.current.sales += amount;
     todayRef.current.converted += 1;
     addXp(3);
-    if (!background) {
-      const now = Date.now();
-      if (now - lastCoinRef.current > 1400) { lastCoinRef.current = now; gameAudio.sfx("register"); }
-      bump();
-      saveSoon();
-    }
+    const now = Date.now();
+    if (now - lastCoinRef.current > 1400) { lastCoinRef.current = now; gameAudio.sfx("register"); }
+    bump();
+    saveSoon();
     return { converted: true, amount, productName: product.name };
   };
   const sellOneRef = useRef(sellOne);
@@ -1752,20 +1745,6 @@ export function App() {
     g.weekly.weekRevenue += amount;
     todayRef.current.cash += amount;
   };
-  // 畫面上同時只容納十多位客人；其餘應到的客人在背景照常購物，
-  // 所以廣告、擴店都真的有效，也不會因手機畫質不同而收入不同。
-  const runBackgroundFlow = (arrivalsPerMinute: number): void => {
-    const f = flowRef.current;
-    f.expected += arrivalsPerMinute * 0.5 / 60;
-    if (f.seen > f.expected + 3) f.expected = f.seen - 3;
-    for (let n = 0; n < 4 && f.expected - f.seen > 2; n++) {
-      f.seen += 1;
-      todayRef.current.customers += 1;
-      gameRef.current.totalCustomers += 1;
-      sellOne(true);
-    }
-  };
-
   // 總部營運部數據規劃師：營運部 6 人編制中專任分析的那一位
   // （主管之後的第二位成員），負責全方位數據分析與每日營運報告。
   const dataAnalyst = useCallback((): Staff | null => {
@@ -2072,7 +2051,6 @@ export function App() {
       onThiefCaught: () => thiefAutoRef.current?.(true),
       onThiefEscaped: () => thiefAutoRef.current?.(false),
       onCustomerEnter: () => {
-        flowRef.current.seen += 1;
         todayRef.current.customers += 1;
         gameRef.current.totalCustomers += 1;
         // 客人推門進店：迎賓鈴（節流，避免連續吵雜）
@@ -2082,7 +2060,9 @@ export function App() {
           gameAudio.sfx("doorChime");
         }
       },
-      requestSale: () => sellOneRef.current(false),
+      wantsToBuy: () => Math.random() < footfallBreakdown().conversion,
+      requestSale: () => sellOneRef.current(),
+      onCustomerGaveUp: () => { todayRef.current.lost += 1; },
       });
     } catch {
       setSceneError("這台裝置暫時無法建立 3D 畫面（WebGL 不可用或記憶體不足），存檔沒有受影響。請關閉其他分頁後重新載入。");
@@ -2099,11 +2079,14 @@ export function App() {
   // 主執行緒，點「網上購物・送貨到付」等面板會卡死甚至閃退。暫停時
   // 場景只以低幀率畫背景（見 scene.ts），關閉覆蓋層自動恢復。
   useEffect(() => {
+    const stopped = paused || !started || panel !== null || showHelp || daySummary !== null || incident !== null
+      || bottleneckOpen || confirmAction !== null || mystery?.phase === "report";
     sceneRef.current?.setPaused(
       paused || !started || panel !== null || workstation !== null
       || experience !== null || showHelp || daySummary !== null || incident !== null
-      || bottleneckOpen || confirmAction !== null);
-  }, [paused, started, panel, workstation, experience, showHelp, daySummary, incident, bottleneckOpen, confirmAction]);
+      || bottleneckOpen || confirmAction !== null || mystery?.phase === "report",
+      !stopped);
+  }, [paused, started, panel, workstation, experience, showHelp, daySummary, incident, bottleneckOpen, confirmAction, mystery]);
 
   // Every panel page starts at the top: the shared scroll container kept
   // the menu's scroll position, so e.g. the promo manager opened halfway
@@ -2123,7 +2106,7 @@ export function App() {
       lastTickMsRef.current = tickMs;
       if (!startedRef.current || dayEndRef.current) return;
       const g = gameRef.current;
-      if (heldRef.current) {
+      if (heldRef.current || document.hidden) {
         // 暫停期間，停電／停水／颱風的倒數也停住。
         const e = effectsRef.current;
         for (const key of ["powerUntil", "waterUntil", "typhoonUntil"] as const)
@@ -2247,7 +2230,9 @@ export function App() {
       const utilityPenalty = (eff.powerUntil > nowMs ? 14 : 0) + (eff.waterUntil > nowMs ? 8 : 0)
         + (eff.typhoonUntil > nowMs ? 6 : 0);
       const flowNow = footfallBreakdown();
-      runBackgroundFlow(flowNow.value);
+      // 開幾條收銀線＝收銀員＋自助結帳機；總結帳速度由結帳能力決定。
+      const lanes = Math.max(1, Math.min(6, flowNow.cashiers + (g.upgrades.selfcheckout ?? 0)));
+      sceneRef.current?.setCheckout(lanes, 60 * lanes / flowNow.capacity);
       // 排隊太久會拖累滿意度：宣傳帶來客人，也要有人結帳。
       const queuePenalty = Math.min(5, (1 - flowNow.checkout) * 10);
       const target = 52 + Math.min(1.2, onDuty / 14) * 26 + stockRatio * 14 +
@@ -2532,6 +2517,7 @@ export function App() {
       gameRef.current = defaultGame();
       clockRef.current = 9 * 60;
       todayRef.current = emptyToday();
+      sceneRef.current?.clearCustomers();
       clearRestState();
       effectsRef.current = { powerUntil: 0, waterUntil: 0, typhoonUntil: 0 };
       sceneRef.current?.setUtilityState({ powerOut: false, waterOut: false, typhoon: false });
@@ -2543,7 +2529,6 @@ export function App() {
       const resumed = loadDayProgress(slot, dayStampOf(gameRef.current));
       if (resumed) { clockRef.current = resumed.clock; todayRef.current = resumed.today; }
     }
-    flowRef.current = { expected: 0, seen: 0 };
     startedRef.current = true;
     const curBranch = BRANCHES.find((b) => b.id === gameRef.current.branchId) ?? BRANCHES[0]!;
     sceneRef.current?.setBranchTheme(branchThemeOf(curBranch));
@@ -2766,7 +2751,7 @@ export function App() {
     g.day += 1;
     clockRef.current = 9 * 60;
     todayRef.current = emptyToday();
-    flowRef.current = { expected: 0, seen: 0 };
+    sceneRef.current?.clearCustomers();
     solvingRef.current = { shift: "", checkout: null, stock: null };
     previewRef.current = null;
     clearRestState();
@@ -5835,7 +5820,8 @@ export function App() {
   };
 
   panelRef.current = panel;
-  heldRef.current = paused || panel !== null || showHelp || incident !== null || bottleneckOpen || confirmAction !== null;
+  heldRef.current = paused || panel !== null || showHelp || incident !== null || bottleneckOpen || confirmAction !== null
+    || mystery?.phase === "report";
   workstationRef.current = workstation;
   zoneIdRef.current = zoneId;
   const openNotices = () => { navigatePanel("notices"); setNoticeUnread(0); };
@@ -5908,7 +5894,7 @@ export function App() {
               <Coins size={14} />{mode === "customer" ? fmt(g.wallet) : fmt(g.money)}
             </div>
             <div className="whitespace-nowrap text-[9px] opacity-80">
-              {mode === "customer" ? `購物袋 ${g.bag.length} 件・推車 ${g.cart.length} 件` : `客人 ${todayRef.current.customers}・營業額 ${fmt(todayRef.current.sales)}`}
+              {mode === "customer" ? `購物袋 ${g.bag.length} 件・推車 ${g.cart.length} 件` : `店內 ${sceneRef.current?.getCrowd().inStore ?? 0} 人・${fmt(todayRef.current.sales)}`}
             </div>
           </div>
           <div className="min-w-[68px] shrink-0 flex-1 text-center leading-tight">
@@ -6170,7 +6156,7 @@ export function App() {
                       <div className="text-sm font-black">{cur.city}店・{cur.style.split("・")[0]}・Lv.{g.level}（經驗 {g.xp}/{xpNeed}）</div>
                       <div className="mt-1 text-xs leading-relaxed opacity-90">
                         {zone.name}・{cur.city} {WEATHER_LABEL[weather]} {displayTemp(cur, clockMin / 60, weather)}°C・{periodLabel}<br />
-                        今日客人 {todayRef.current.customers}・營業額 {fmt(todayRef.current.sales)}・滿意度 {Math.round(g.satisfaction)}%
+                        店內 {sceneRef.current?.getCrowd().inStore ?? 0} 人・今日進店 {todayRef.current.customers} 人・營業額 {fmt(todayRef.current.sales)}・滿意度 {Math.round(g.satisfaction)}%
                         {g.mediaScore > 0 && <>・媒體 {g.mediaScore} 星</>}
                         {promoOn.length > 0 && <>・宣傳：{promoOn.join("＋")}</>}
                         {task && <><br />任務：{task.title}（{fmt(task.reward)}）</>}
@@ -8352,7 +8338,8 @@ export function App() {
               {daySummary.weeklySettled ? "今天是每週結算日，本週帳目已結清。" : ""}
             </p>
             <dl className="flex flex-col gap-2 text-[15px]">
-              <Row label="今日客人" value={`${daySummary.customers} 人`} />
+              <Row label="今日進店客人" value={`${daySummary.customers} 人`} />
+              {todayRef.current.lost > 0 && <Row label="排隊太久離開" value={`${todayRef.current.lost} 人`} />}
               <Row label="現場營業額" value={fmt(daySummary.sales)} />
               <Row label="今天已入帳現金" value={fmt(daySummary.liveCash)} bold />
               <Row label="其他分店營利（計入本週待結算）" value={fmt(daySummary.branchIncome)} />
@@ -8447,6 +8434,9 @@ export function App() {
             <div role="dialog" aria-label="目前瓶頸與解法" className="relative w-full max-w-md rounded-3xl bg-white p-5 shadow-2xl">
               <h2 className="text-lg font-black text-[#17171c]">目前瓶頸：{b.label}</h2>
               <p className="mt-1 text-sm leading-relaxed text-slate-600">{b.detail}</p>
+              <p className="mt-2 rounded-xl bg-[#17171c] px-3 py-2 text-sm font-black text-white">
+                店內 {sceneRef.current?.getCrowd().inStore ?? 0} 人・排隊 {sceneRef.current?.getCrowd().queueing ?? 0} 人・今天等太久離開 {todayRef.current.lost} 人
+              </p>
               <p className="mt-2 rounded-xl bg-[#fff7fa] px-3 py-2 text-xs font-bold leading-relaxed text-slate-600">
                 每分鐘進店 {flow.value.toFixed(1)} 人・想結帳 {(flow.value * flow.conversion).toFixed(1)} 人・結帳能力 {flow.capacity} 人（收銀員 {flow.cashiers} 位）
               </p>

@@ -47,7 +47,7 @@ export const GROUP_HIRE_FEE = 1500;
 // ---------------------------------------------------------------- 結帳能力
 /** 每分鐘可完成的結帳人數 */
 export function checkoutCapacity(cashiersOnDuty: number, selfCheckoutLevel: number): number {
-  return 4 + cashiersOnDuty * 3 + selfCheckoutLevel * 2;
+  return 5 + cashiersOnDuty * 3 + selfCheckoutLevel * 2;
 }
 /** 要結帳的人超過結帳能力時，成交機率依比例下降 */
 export function checkoutFactor(arrivals: number, conversion: number, capacity: number): number {
@@ -193,11 +193,11 @@ const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 
 
 /** 當天的統計；cash = 今天現場收入中，尚在「待結算營利」裡、打烊要入帳的金額 */
 export interface TodayStats {
-  customers: number; sales: number; converted: number; cash: number;
+  customers: number; sales: number; converted: number; cash: number; lost: number;
   jobs: Record<string, number>; solved: BottleneckId[];
 }
 export const emptyToday = (): TodayStats =>
-  ({ customers: 0, sales: 0, converted: 0, cash: 0, jobs: {}, solved: [] });
+  ({ customers: 0, sales: 0, converted: 0, cash: 0, lost: 0, jobs: {}, solved: [] });
 
 export interface DayStamp { day: number; totalSales: number; totalCustomers: number; pendingProfit: number }
 const dayKey = (slot: string) => `gdragon-furniture-day-v1:${slot}`;
@@ -222,7 +222,8 @@ export function loadDayProgress(slot: string, stamp: DayStamp): { clock: number;
   const ids: BottleneckId[] = ["traffic", "checkout", "stock", "staff"];
   return { clock, today: {
     customers: Math.max(0, Math.trunc(num(t.customers))), sales: Math.max(0, num(t.sales)),
-    converted: Math.max(0, Math.trunc(num(t.converted))), cash: Math.max(0, num(t.cash)), jobs,
+    converted: Math.max(0, Math.trunc(num(t.converted))), cash: Math.max(0, num(t.cash)),
+    lost: Math.max(0, Math.trunc(num(t.lost))), jobs,
     solved: Array.isArray(t.solved) ? ids.filter((id) => (t.solved as unknown[]).includes(id)) : [],
   } };
 }
