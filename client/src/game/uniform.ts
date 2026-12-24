@@ -3,12 +3,24 @@
 import * as THREE from "three";
 
 export type BadgeTier = "gold" | "silver" | "bronze";
-export interface StaffLook { skin: string; hair: string; female: boolean }
+/** face 臉型 0–5、style 髮型 0–5：同性別內可任意混搭；省略時依 seed 決定 */
+export interface StaffLook { skin: string; hair: string; female: boolean; face?: number; style?: number }
 type V3 = [number, number, number];
 export interface StaffModelData {
   min: V3; max: V3; bones: Record<string, number[]>; lods: number[][];
   mesh: string; color: string; normal: string; orm: string;
 }
+/** 頭部：六張臉、六款髮型（只存髮束的骨架，載入後才長成髮片）、共用髮絲貼圖 */
+export interface StaffHeadData {
+  min: V3; max: V3; faces: number[][]; far: number[]; cap: number[]; ring: number[]; covered: number[]; hairs: number[][];
+  strands: number[]; center: V3;
+  mesh: string; color: string; normal: string; orm: string;
+}
+export interface StaffModelSet { body: StaffModelData; head: StaffHeadData }
+/** 髮色：黑茶棕、冷霧棕、紅茶棕、奶茶棕、霧灰棕、雲霧米灰 */
+export const STAFF_HAIR_MALE = ["#2b221e", "#5d4c42", "#6b3a2b", "#a5835f", "#7d7773", "#cfc4b0"];
+/** 髮色：黑茶棕、柔棕、紅茶棕、霧玫瑰棕、奶茶棕、霧莓果棕 */
+export const STAFF_HAIR_FEMALE = ["#2b221e", "#7d5f49", "#75392a", "#86605c", "#b8967a", "#6e4049"];
 type Sex = "male" | "female";
 
 const SCALE = 1.17;                       // 模型以公尺製作，放大到遊戲裡其他人的身高
@@ -28,7 +40,7 @@ const PARENT: Record<BoneName, BoneName | null> = {
   thighL: "root", shinL: "thighL", footL: "shinL", thighR: "root", shinR: "thighR", footR: "shinR",
 };
 
-interface Loaded { data: StaffModelData; bytes: Uint8Array; material: THREE.MeshStandardMaterial; geo: Map<string, THREE.BufferGeometry>; base: (THREE.BufferGeometry | null)[]; inverses: THREE.Matrix4[] }
+interface Loaded { data: StaffModelData; bytes: Uint8Array; material: THREE.MeshStandardMaterial; head: StaffHeadData; headBytes: Uint8Array; headMaterial: THREE.MeshStandardMaterial; geo: Map<string, THREE.BufferGeometry>; base: (THREE.BufferGeometry | null)[]; inverses: THREE.Matrix4[] }
 const loaded: Partial<Record<Sex, Loaded>> = {};
 let loading: Promise<void> | null = null;
 
@@ -55,30 +67,33 @@ async function textureOf(base64: string, srgb: boolean): Promise<THREE.Texture> 
     });
   }
 }
-async function prepare(sex: Sex, data: StaffModelData): Promise<void> {
-  const [map, normalMap, orm] = await Promise.all([textureOf(data.color, true), textureOf(data.normal, false), textureOf(data.orm, false)]);
+async function materialOf(d: { color: string; normal: string; orm: string }): Promise<THREE.MeshStandardMaterial> {
+  const [map, normalMap, orm] = await Promise.all([textureOf(d.color, true), textureOf(d.normal, false), textureOf(d.orm, false)]);
   const material = new THREE.MeshStandardMaterial({
     map, normalMap, roughnessMap: orm, metalnessMap: orm, roughness: 1, metalness: 1,
     vertexColors: true, alphaTest: 0.42, side: THREE.DoubleSide,
   });
   material.userData.shared = true;
-  const inverses = BONES.map((b) => { const p = boneAt(data, b); return new THREE.Matrix4().makeTranslation(-p.x, -p.y, -p.z); });
-  loaded[sex] = { data, bytes: bytesOf(data.mesh), material, geo: new Map(), base: [null, null], inverses };
+  return material;
+}
+async function prepare(sex: Sex, { body, head }: StaffModelSet): Promise<void> {
+  const [material, headMaterial] = await Promise.all([materialOf(body), materialOf(head)]);
+  const inverses = BONES.map((b) => { const p = boneAt(body, b); return new THREE.Matrix4().makeTranslation(-p.x, -p.y, -p.z); });
+  loaded[sex] = { data: body, bytes: bytesOf(body.mesh), material, head, headBytes: bytesOf(head.mesh), headMaterial, geo: new Map(), base: [null, null], inverses };
 }
 /** 載入兩個模型。失敗時回傳 false，由場景改用舊的簡單模型 */
-export function loadStaffModels(fetchData: () => Promise<Record<Sex, StaffModelData>>): Promise<boolean> {
+export function loadStaffModels(fetchData: () => Promise<Record<Sex, StaffModelSet>>): Promise<boolean> {
   loading ??= fetchData().then(async (d) => { await prepare("male", d.male); await prepare("female", d.female); });
   return loading.then(() => true, () => { loading = null; return false; });
 }
 const boneAt = (d: StaffModelData, b: string) => new THREE.Vector3(...(d.bones[b] as V3));
 
+interface Raw { pos: Float32Array; nor: Int8Array; uv: Float32Array; si: Uint8Array; sw: Uint8Array; kind: Uint8Array; idx: Uint16Array }
 /** 解開壓縮過的網格：位置、法線、貼圖座標、骨頭權重 */
-function baseGeometry(m: Loaded, lod: number): THREE.BufferGeometry {
-  const hit = m.base[lod];
-  if (hit) return hit;
-  const [off, n, ni] = m.data.lods[lod]! as [number, number, number], view = new DataView(m.bytes.buffer, m.bytes.byteOffset);
-  const { min, max } = m.data, pos = new Float32Array(n * 3), uv = new Float32Array(n * 2), nor = new Int8Array(n * 3);
-  const si = new Uint8Array(n * 4), sw = new Uint8Array(n * 4), kind = new Uint8Array(n), stride = 18;
+function unpack(bytes: Uint8Array, min: V3, max: V3, off: number, n: number, ni: number): Raw {
+  const view = new DataView(bytes.buffer, bytes.byteOffset), stride = 18;
+  const pos = new Float32Array(n * 3), uv = new Float32Array(n * 2), nor = new Int8Array(n * 3);
+  const si = new Uint8Array(n * 4), sw = new Uint8Array(n * 4), kind = new Uint8Array(n);
   for (let i = 0; i < n; i += 1) {
     const o = off + i * stride;
     for (let k = 0; k < 3; k += 1) {
@@ -90,27 +105,121 @@ function baseGeometry(m: Loaded, lod: number): THREE.BufferGeometry {
     si[i * 4] = view.getUint8(o + 14); si[i * 4 + 1] = view.getUint8(o + 15);
     sw[i * 4] = view.getUint8(o + 16); sw[i * 4 + 1] = 255 - sw[i * 4]!;
   }
-  const g = new THREE.BufferGeometry();
-  g.setAttribute("position", new THREE.BufferAttribute(pos, 3)); g.setAttribute("normal", new THREE.BufferAttribute(nor, 3, true));
-  g.setAttribute("uv", new THREE.BufferAttribute(uv, 2));
-  g.setAttribute("skinIndex", new THREE.BufferAttribute(si, 4)); g.setAttribute("skinWeight", new THREE.BufferAttribute(sw, 4, true));
   const start = off + n * stride, idx = new Uint16Array(ni);
   for (let i = 0; i < ni; i += 1) idx[i] = view.getUint16(start + i * 2, true);
-  g.setIndex(new THREE.BufferAttribute(idx, 1));
-  g.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, max[1] / 2, 0), max[1] * 0.75);
-  g.userData.kind = kind;
-  m.base[lod] = g;
+  return { pos, nor, uv, si, sw, kind, idx };
+}
+function toGeometry(r: Raw): THREE.BufferGeometry {
+  const g = new THREE.BufferGeometry();
+  g.setAttribute("position", new THREE.BufferAttribute(r.pos, 3)); g.setAttribute("normal", new THREE.BufferAttribute(r.nor, 3, true));
+  g.setAttribute("uv", new THREE.BufferAttribute(r.uv, 2));
+  g.setAttribute("skinIndex", new THREE.BufferAttribute(r.si, 4)); g.setAttribute("skinWeight", new THREE.BufferAttribute(r.sw, 4, true));
+  g.setIndex(new THREE.BufferAttribute(r.idx, 1));
+  g.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 0.9, 0), 1.35);
+  g.userData.kind = r.kind;
+  return g;
+}
+/** 髮束骨架長成髮片。遠看時只取一半的節點 */
+function growHair(h: StaffHeadData, bytes: Uint8Array, off: number, count: number, far: boolean, rim: number): Raw & { hidden: number } {
+  const view = new DataView(bytes.buffer, bytes.byteOffset), cols = far ? [0, 3] : [0, 1.5, 3];
+  const pos: number[] = [], nor: number[] = [], uv: number[] = [], show: number[] = [], hide: number[] = [];
+  const [sx, sy, sw0, sh] = h.strands as [number, number, number, number], [cx, cy, cz] = h.center;
+  let o = off;
+  for (let c = 0; c < count; c += 1) {
+    const rows = view.getUint8(o), code = view.getUint8(o + 1), strand = code & 127, at = o + 2;
+    o = at + rows * 24;
+    const get = (r: number, q: number, k: number) => h.min[k]! + (view.getUint16(at + r * 24 + q * 6 + k * 2, true) / 65535) * (h.max[k]! - h.min[k]!);
+    const pick: number[] = [];
+    for (let r = 0; r < rows; r += far ? 2 : 1) pick.push(r);
+    if (pick[pick.length - 1] !== rows - 1) pick.push(rows - 1);
+    const first = pos.length / 3;
+    for (const r of pick) for (const q of cols) {
+      const a = Math.floor(q), b = Math.ceil(q), p = [0, 1, 2].map((k) => (get(r, a, k) + get(r, b, k)) / 2) as V3;
+      pos.push(...p);
+      uv.push(sx + ((strand + 0.02 + (q / 3) * 0.96) / 8) * sw0, sy + (r / (rows - 1)) * sh * 0.995);
+      // 受光跟著頭形走，加一點髮片自己的弧度，才不會一片片反光
+      const n = new THREE.Vector3(p[0] - cx, Math.max(0, p[1] - cy), p[2] - cz).normalize();
+      const e = new THREE.Vector3(get(r, 3, 0) - get(r, 0, 0), get(r, 3, 1) - get(r, 0, 1), get(r, 3, 2) - get(r, 0, 2)).normalize();
+      n.addScaledVector(e, (q / 3 - 0.5) * 0.3).normalize();
+      if (code & 128) {   // 順著髮流受光，捲度才有明暗
+        const u = Math.max(0, r - 1), d = Math.min(rows - 1, r + 1);
+        const f = new THREE.Vector3(get(d, a, 0) - get(u, a, 0), get(d, a, 1) - get(u, a, 1), get(d, a, 2) - get(u, a, 2)).normalize();
+        n.addScaledVector(f, -0.85 * n.dot(f)).normalize();
+      }
+      nor.push(Math.round(n.x * 127), Math.round(n.y * 127), Math.round(n.z * 127));
+    }
+    const w = cols.length;
+    for (let r = 0; r < pick.length - 1; r += 1) for (let q = 0; q < w - 1; q += 1) {
+      const i = first + r * w + q, list = Math.max(pos[i * 3 + 1]!, pos[(i + w) * 3 + 1]!) > rim ? hide : show;   // 帽子遮住的部分
+      // 面的正反跟著頭形朝外，否則雙面材質會把法線翻到背光側
+      const v = (j: number, k: number) => pos[j * 3 + k]!, ax = v(i + w, 0) - v(i, 0), ay = v(i + w, 1) - v(i, 1), az = v(i + w, 2) - v(i, 2);
+      const bx = v(i + 1, 0) - v(i, 0), by = v(i + 1, 1) - v(i, 1), bz = v(i + 1, 2) - v(i, 2);
+      const out = (ay * bz - az * by) * nor[i * 3]! + (az * bx - ax * bz) * nor[i * 3 + 1]! + (ax * by - ay * bx) * nor[i * 3 + 2]!;
+      if (out >= 0) list.push(i, i + w, i + 1, i + 1, i + w, i + w + 1); else list.push(i, i + 1, i + w, i + 1, i + w + 1, i + w);
+    }
+  }
+  const n = pos.length / 3, si = new Uint8Array(n * 4), sw = new Uint8Array(n * 4);
+  for (let i = 0; i < n; i += 1) { si[i * 4] = 1; sw[i * 4] = 255; }
+  return { pos: new Float32Array(pos), nor: new Int8Array(nor), uv: new Float32Array(uv), si, sw, kind: new Uint8Array(n).fill(2), idx: new Uint16Array([...show, ...hide]), hidden: hide.length };
+}
+/** 戴帽子時，帽緣附近的頭髮往頭上貼，收進帽子裡 */
+function tuckHair(pos: Float32Array, fit: number[]): void {
+  const [y, z, rx, rz] = fit as [number, number, number, number];
+  for (let i = 0; i < pos.length; i += 3) {
+    const t = Math.max(0, Math.min(1, (pos[i + 1]! - y + 0.062) / 0.058)), k = t * t * (3 - 2 * t);
+    const e = Math.hypot(pos[i]! / (rx + 0.011), (pos[i + 2]! - z) / (rz + 0.009));
+    if (k <= 0 || e <= 1) continue;
+    const s = 1 + (1 / e - 1) * k;
+    pos[i]! *= s; pos[i + 2] = z + (pos[i + 2]! - z) * s;
+  }
+}
+function merge(list: Raw[]): Raw {
+  const verts = list.reduce((n, r) => n + r.kind.length, 0);
+  const out: Raw = {
+    pos: new Float32Array(verts * 3), nor: new Int8Array(verts * 3), uv: new Float32Array(verts * 2), si: new Uint8Array(verts * 4), sw: new Uint8Array(verts * 4),
+    kind: new Uint8Array(verts), idx: new Uint16Array(list.reduce((n, r) => n + r.idx.length, 0)),
+  };
+  let at = 0, base = 0;
+  for (const r of list) {
+    out.pos.set(r.pos, base * 3); out.nor.set(r.nor, base * 3); out.uv.set(r.uv, base * 2); out.si.set(r.si, base * 4); out.sw.set(r.sw, base * 4); out.kind.set(r.kind, base);
+    for (let i = 0; i < r.idx.length; i += 1) out.idx[at + i] = r.idx[i]! + base;
+    at += r.idx.length; base += r.kind.length;
+  }
+  return out;
+}
+function baseGeometry(m: Loaded, lod: number): THREE.BufferGeometry {
+  const [off, n, ni] = m.data.lods[lod]! as [number, number, number];
+  return m.base[lod] ??= toGeometry(unpack(m.bytes, m.data.min, m.data.max, off, n, ni));
+}
+const FACE_COUNT = 6, STYLE_COUNT = 6;
+/** 臉＋頭皮＋頭髮合成一個網格，每人只多一次繪製 */
+function headBase(m: Loaded, lod: number, face: number, style: number, hat: boolean): THREE.BufferGeometry {
+  const key = `head|${lod}|${face}|${style}|${hat ? 1 : 0}`, hit = m.geo.get(key);
+  if (hit) return hit;
+  const h = m.head, b = m.headBytes, part = (a: number[]) => unpack(b, h.min, h.max, a[0]!, a[1]!, a[2]!);
+  const skin = part(lod ? h.far : h.faces[face]!);
+  if (lod && face) for (let i = 0; i < skin.kind.length; i += 1) {   // 遠看共用同一張臉的網格，只換貼圖位置
+    if (skin.kind[i] === 1) { skin.uv[i * 2]! += (face % 4) * 0.25; skin.uv[i * 2 + 1]! += Math.floor(face / 4) * 0.5; }
+    else skin.uv[i * 2 + 1]! += (face * 148) / 2048;
+  }
+  const [off, count, ...tie] = h.hairs[style]! as [number, number, ...number[]], hair = growHair(h, b, off, count, lod === 1, m.data.bones.fit![0]! + 0.026);
+  if (hat) tuckHair(hair.pos, m.data.bones.fit!);
+  const list = [skin, part(h.cap)];
+  if (tie.length) list.push(part(tie));
+  if (!lod && !h.covered.includes(style)) list.push(part(h.ring));   // 頭髮蓋住耳朵的款式不畫耳環
+  const g = toGeometry(merge([...list, hair]));
+  g.userData.hidden = hair.hidden; g.userData.shared = true;
+  m.geo.set(key, g);
   return g;
 }
 /** 同一個模型換膚色、髮色、識別證顏色；只有顏色屬性不同，其餘共用 */
-function geometryFor(m: Loaded, sex: Sex, lod: number, look: StaffLook, tier: BadgeTier, hat: boolean): THREE.BufferGeometry {
-  const key = `${lod}|${look.skin}|${look.hair}|${tier}|${hat ? 1 : 0}`;
+function tinted(m: Loaded, sex: Sex, key: string, base: THREE.BufferGeometry, look: StaffLook, tier: BadgeTier, hat: boolean): THREE.BufferGeometry {
   let g = m.geo.get(key);
   if (g) return g;
-  const base = baseGeometry(m, lod), kind = base.userData.kind as Uint8Array, white = [1, 1, 1];
+  const kind = base.userData.kind as Uint8Array, white = [1, 1, 1];
   const target = new THREE.Color(look.skin), from = new THREE.Color(SKIN_BASE[sex]), hair = new THREE.Color(look.hair), metal = new THREE.Color(TIER[tier]);
   // 深色頭髮保留一點亮度，髮絲才看得出來
-  const tints = [white, [target.r / from.r, target.g / from.g, target.b / from.b], [hair.r * 3.4 + 0.02, hair.g * 3.4 + 0.02, hair.b * 3.4 + 0.02], [metal.r, metal.g, metal.b]];
+  const tints = [white, [target.r / from.r, target.g / from.g, target.b / from.b], [hair.r * 2.5 + 0.02, hair.g * 2.5 + 0.02, hair.b * 2.5 + 0.02], [metal.r, metal.g, metal.b]];
   const col = new Float32Array(kind.length * 3);
   for (let i = 0; i < kind.length; i += 1) col.set(tints[kind[i]!] ?? white, i * 3);
   g = new THREE.BufferGeometry();
@@ -118,7 +227,7 @@ function geometryFor(m: Loaded, sex: Sex, lod: number, look: StaffLook, tier: Ba
   g.setAttribute("color", new THREE.BufferAttribute(col, 3));
   g.setIndex(base.index); g.boundingSphere = base.boundingSphere; g.userData.shared = true;
   // 頭頂的髮束排在索引最後，戴帽子時不畫，頭髮就不會穿出帽子
-  if (hat) g.setDrawRange(0, base.index!.count - (m.data.lods[lod]![3] ?? 0));
+  if (hat) g.setDrawRange(0, base.index!.count - ((base.userData.hidden as number | undefined) ?? 0));
   m.geo.set(key, g);
   return g;
 }
@@ -143,16 +252,18 @@ export function makeUniformPerson(look: StaffLook, seed: number, hats: (role: st
   const handle = (b: BoneName) => { const h = new THREE.Mesh(HIDDEN); h.visible = false; bones[b].add(h); return h; };
   const size = SCALE * (0.975 + (seed % 5) * 0.0125);
   group.scale.setScalar(size);
+  const pick = (v: number | undefined, n: number, auto: number) => (((v ?? auto) % n) + n) % n;
+  const face = pick(look.face, FACE_COUNT, seed), style = pick(look.style, STYLE_COUNT, seed * 5 + Math.floor(seed / 6));
   let role: string | null = null, meshes: THREE.SkinnedMesh[] = [], hat: THREE.Object3D | null = null, detail = 0;
   const hatCache = new Map<string, THREE.Object3D | null>();
   const refresh = () => {
     const m = loaded[sex];
-    if (!m) return;
+    if (!m || (role === null && !group.visible)) return;   // 沒上場的店員先不長頭髮，省記憶體與載入時間
     if (!meshes.length) {
       for (const b of BONES) { const at = boneAt(m.data, b), p = PARENT[b]; if (p) at.sub(boneAt(m.data, p)); bones[b].position.copy(at); }
       const skeleton = new THREE.Skeleton(BONES.map((b) => bones[b]), m.inverses);
-      meshes = [0, 1].map((lod) => {
-        const s = new THREE.SkinnedMesh(HIDDEN, m.material);
+      meshes = [0, 1, 2, 3].map((i) => {   // 0、1＝身體近／遠，2、3＝頭部近／遠
+        const lod = i % 2, s = new THREE.SkinnedMesh(HIDDEN, i < 2 ? m.material : m.headMaterial);
         s.bind(skeleton, new THREE.Matrix4()); s.castShadow = true; s.visible = lod === detail;
         s.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 0.9, 0), 1.5); // 固定範圍，省下每人逐點計算
         body.add(s); return s;
@@ -164,7 +275,13 @@ export function makeUniformPerson(look: StaffLook, seed: number, hats: (role: st
     hat = hatCache.get(k) ?? null;
     if (hat) hat.visible = true;
     const covers = Boolean(hat && hat.userData.covers);
-    meshes.forEach((s, lod) => { s.geometry = geometryFor(m, sex, lod, look, badgeTierOf(role), covers); });
+    const tier = badgeTierOf(role);
+    meshes.forEach((s, i) => {
+      const lod = i % 2;
+      if (lod !== detail) return;
+      s.geometry = i < 2 ? tinted(m, sex, `${lod}|${look.skin}|${tier}`, baseGeometry(m, lod), look, tier, false)
+        : tinted(m, sex, `${lod}|${face}|${style}|${look.skin}|${look.hair}|${covers ? 1 : 0}`, headBase(m, lod, face, style, covers), look, tier, covers);
+    });
   };
   refresh();
   if (!loaded[sex]) void loading?.then(refresh, () => undefined);
@@ -175,7 +292,7 @@ export function makeUniformPerson(look: StaffLook, seed: number, hats: (role: st
     setDetail(distance) {
       const next = distance > 17 ? 1 : 0;
       if (next === detail) return;
-      detail = next; meshes.forEach((s, lod) => { s.visible = lod === detail; });
+      detail = next; refresh(); meshes.forEach((s, i) => { s.visible = i % 2 === detail; });
     },
     flex(moving, dt) {
       time += dt; bend += ((moving ? 1 : 0) - bend) * Math.min(1, dt * 8);

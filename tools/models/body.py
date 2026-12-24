@@ -27,12 +27,18 @@ FACE = {
     'nose/nose-scale-vert-decr': .15, 'eyes/@-eye-scale-incr': .4, 'eyes/@-eye-height2-incr': .2, 'mouth/mouth-angles-up': .7, 'mouth/mouth-upperlip-volume-incr': .2, 'mouth/mouth-lowerlip-volume-incr': .25,
     'mouth/mouth-scale-horiz-decr': .1},
 }
-def morphed(sex):
+G_BODY = np.unique(np.concatenate([F[i] for i in np.where(G == 'body')[0]]))
+FACE0 = {k: dict(v) for k, v in FACE.items()}
+MIX = {'male': 0., 'female': 0.}        # 五官再混入多少另一種臉型（只影響頭部）
+def headmask(): return sum(W[:, i] for i, b in enumerate(ORDER) if b.split('.')[0].startswith(('head', 'jaw', 'eye', 'orbic', 'ocul', 'leva', 'temp', 'spec', 'riso', 'oris', 'tong')))
+def morphed(sex, face=None):
+    face = FACE[sex] if face is None else face
     v = V + target(f'macrodetails/asian-{sex}-young') * .75 + target(f'macrodetails/caucasian-{sex}-young') * .25
     for n, w in ((f'universal-{sex}-young-averagemuscle-averageweight', .55), (f'universal-{sex}-young-averagemuscle-minweight', .45)):
         v += target('macrodetails/' + n) * w
     v += target(f'macrodetails/proportions/{sex}-young-averagemuscle-averageweight-idealproportions') * .8
-    for n, w in FACE[sex].items():
+    if face is not FACE0[sex] and MIX[sex]: m = headmask(); d = target(f'macrodetails/caucasian-{sex}-young') - target(f'macrodetails/asian-{sex}-young'); d -= (d * m[:, None])[G_BODY].sum(0) / m[G_BODY].sum(); v += d * (MIX[sex] * m)[:, None]   # 只換輪廓，頭的位置不動
+    for n, w in face.items():
         for m in (both(n) if '@' in n else [n]): v += target(m) * w
     return v
 _rig = json.load(open(f'{D}/rigs/default.mhskel')); _wt = json.load(open(f'{D}/rigs/default_weights.mhw'))['weights']
@@ -84,7 +90,31 @@ def arms(v, k, sex):
         # 雙腳併攏一點
         t[f'upperleg01.{side}'] = rot([0, 0, 1], -s * LEG * k); t[f'foot.{side}'] = rot([0, 0, 1], s * LEG * k) @ rot([0, 1, 0], -s * .06 * k)
     return t
+_REF = {}
+def _seam(r):
+    """每個頂點離臉與脖子接縫多遠：接縫不能動，臉才接得上共用的身體"""
+    a, b = set(), set()
+    for i in np.where(G == 'body')[0]:
+        t = VT[FT[i]].mean(0); (a if t[0] > .63 and t[1] > .14 else b if t[0] > .16 and t[0] < .63 else set()).update(F[i])
+    from scipy.spatial import cKDTree
+    e = np.array(sorted(a & b)); e = e[r[e, 1] > 1.3]; return cKDTree(r[e]).query(r)[0]
+def reference(sex):
+    """共用頭形：所有臉型的頭骨、耳朵、髮際都以這個為準"""
+    if sex not in _REF:
+        import looks
+        k = FACE[sex], MIX[sex]; FACE[sex], MIX[sex] = looks.REF[sex], .15; _REF[sex] = _scaled(sex); FACE[sex], MIX[sex] = k
+    return _REF[sex].copy()
+def _scaled(sex):
+    # 身高比例固定用預設臉型計算，換臉型時衣服才不會跟著縮放
+    v, z = morphed(sex) * .1, morphed(sex, FACE0[sex]) * .1; bi = G_BODY; v[:, 1] -= z[bi, 1].min(); return v * ({'male': 1.80, 'female': 1.68}[sex] / (z[bi, 1].max() - z[bi, 1].min()))
 def base(sex):
-    v = morphed(sex) * .1; bi = np.unique(np.concatenate([F[i] for i in np.where(G == 'body')[0]])); v[:, 1] -= v[bi, 1].min(); return v * ({'male': 1.80, 'female': 1.68}[sex] / v[bi, 1].max())
+    r = reference(sex); v = _scaled(sex); J = joints(r); ey = J['eye.L____head'][1]; ear = np.linalg.norm(target('ears/l-ear-scale-incr'), axis=1) > .004; ze = r[ear & (r[:, 0] > .06), 2].mean()
+    s = lambda x, a, b: (lambda t: t * t * (3 - 2 * t))(np.clip((x - a) / (b - a), 0, 1)); m = s(-r[:, 1], -ey - .070, -ey - .034) * s(r[:, 2], ze + .006, ze + .040) * (r[:, 1] > ey - .20); m = m * s(_seam(r), .004, .034); return r + (v - r) * m[:, None]
 def person(sex, k=1.0): v = base(sex); return pose(v, arms(v, k, sex))
 def skin_matrices(sex, k): v = base(sex); return pose(v, arms(v, k, sex), True)
+
+VARIANT = {}
+def use(sex, face, hair=None):
+    """選臉型（0-5）與髮型名稱"""
+    import looks
+    k = looks.FACES[sex][int(face)]; FACE[sex] = k['face']; MIX[sex] = k.get('mix', 0.); VARIANT[sex] = {**k, 'tag': str(face), 'hair': hair}

@@ -7,7 +7,7 @@ import * as THREE from "three";
 import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
 import { Crowd, type CrowdLook } from "./crowd";
 import { makeStaffHat } from "./staffHats";
-import { loadStaffModels, makeUniformPerson, type UniformPerson } from "./uniform";
+import { loadStaffModels, makeUniformPerson, STAFF_HAIR_FEMALE, STAFF_HAIR_MALE, type UniformPerson } from "./uniform";
 import { INTERACTABLES, MAP_SCALE, ZONES, zoneAt, type WeatherKind, type ZoneId } from "./data";
 
 export interface SaleResult { converted: boolean; amount: number; productName: string }
@@ -5288,11 +5288,12 @@ export function createScene(canvas: HTMLCanvasElement, cb: SceneCallbacks): Scen
     }
   });
   for (let i = 0; i < STAFF_POOL; i++) {
-    const female = i % 2 === 1;
+    // 臉型、髮型、髮色依編號固定混搭：每次開遊戲都一樣，前六位各用一款，之後錯開
+    const female = i % 2 === 1, look = Math.floor(i / 2), lap = Math.floor(look / 6);
     const model = makeUniformPerson({
-      skin: ["#f2c49b", "#e8b088", "#c98a5e", "#f7d2ae"][i % 4]!,
-      hair: ["#2b211b", "#4a2f1d", "#111111", "#6b4423", "#3b2a20"][i % 5]!,
-      female,
+      skin: ["#f2c49b", "#e8b088", "#c98a5e", "#f7d2ae"][look % 4]!,
+      hair: (female ? STAFF_HAIR_FEMALE : STAFF_HAIR_MALE)[(look + 2 * lap) % 6]!,
+      female, face: look % 6, style: (look + lap) % 6,
     }, i + 1, makeStaffHat);
     const p: Person = { ...model, uniform: model };
     p.group.visible = false;

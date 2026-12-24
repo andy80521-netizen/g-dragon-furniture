@@ -3,6 +3,9 @@ from parts import *
 A = 2048
 def mhpart(sex, name, sel, scale, at, paint, tris, V, V0):
     f = [body.F[i] for i in sel]; t = [body.VT[body.FT[i]] for i in sel]; a = np.concatenate(t); x0, y1 = a[:, 0].min(), a[:, 1].max(); used = np.unique(np.concatenate(f)); m = -np.ones(len(V), int); m[used] = np.arange(len(used))
+    if name == 'face':
+        wx = lambda u: np.interp(u, [.60, .80, .835, 1.], [0, .040, .064, .229]); wy = lambda w: np.interp(w, [.12, .30, .345, .625, .67, .86], [0, .065, .098, .378, .411, .476])
+        t = [np.stack([wx(q[:, 0]), wy(q[:, 1])], 1) for q in t]; a = np.concatenate(t); x0, y1 = a[:, 0].min(), a[:, 1].max(); scale = min(588 / (a[:, 0].max() - x0), 1190 / (y1 - a[:, 1].min()))
     uv = [[(at[0] + (u - x0) * scale, at[1] + (y1 - w) * scale) for u, w in q] for q in t]; p = Part(name, V[used], [[int(m[i]) for i in q] for q in f], uv, V0[used], paint, tris); p.orig = used; print(name, len(f), ((a.max(0) - a.min(0)) * scale).round()); return p
 def belt(sex, pa, box):
     y0 = g.PP[sex]['waist']; b = max(boundary(pa.f), key=lambda l: pa.v[l][:, 1].mean()); c = pa.v[b].mean(0); th = np.linspace(-np.pi, np.pi, 41); q = pa.v[b]; a = np.arctan2(q[:, 0] - c[0], q[:, 2] - c[2]); o = np.argsort(a); a, q = a[o], q[o]
@@ -49,81 +52,35 @@ def eyes(V, box):
     out = []
     for k, s in enumerate('lr'):
         sel = np.where(body.G == f'helper-{s}-eye')[0]; f = [body.F[i] for i in sel]; u = np.unique(np.concatenate(f)); m = -np.ones(len(V), int); m[u] = np.arange(len(u)); v = V[u]; c = (v.max(0) + v.min(0)) / 2; r = np.abs(v - c).max(); q = (v - c) / r; q /= np.linalg.norm(q, axis=1, keepdims=True); v = c + q * r * .985
-        x, y, w, h = box; ang = np.arccos(np.clip(q[:, 2], -1, 1)) / np.pi; ph = np.arctan2(q[:, 1], q[:, 0]); rr = ang * w * .87;  U = np.stack([x + w / 2 + np.cos(ph) * np.minimum(rr, w * .48), y + h / 2 - np.sin(ph) * np.minimum(rr, w * .48)], 1); f = [t for t in f if q[[m[i] for i in t]][:, 2].min() > .0]; p = orient(Part('eye', v, [[int(m[i]) for i in t] for t in f], [[tuple(U[m[i]]) for i in t] for t in f], q)); out.append(p)
+        x, y, w, h = box; ang = np.arccos(np.clip(q[:, 2], -1, 1)) / np.pi; ph = np.arctan2(q[:, 1], q[:, 0]); rr = ang * w * .87;  U = np.stack([x + w / 2 + np.cos(ph) * np.minimum(rr, w * .48), y + h / 2 - np.sin(ph) * np.minimum(rr, w * .48)], 1); f = [t for t in f if q[[m[i] for i in t]][:, 2].min() > .0]; p = orient(Part('eye', v, [[int(m[i]) for i in t] for t in f], [[tuple(U[m[i]]) for i in t] for t in f], q)); p.center = c; out.append(p)
         for z in ('1', '2'):
             sel = np.where(body.G == f'helper-{s}-eyelashes-{z}')[0]; f = [body.F[i] for i in sel]; u = np.unique(np.concatenate(f)); m = -np.ones(len(V), int); m[u] = np.arange(len(u)); t = body.VT[np.concatenate([body.FT[i] for i in sel])]; lo, hi = t.min(0), t.max(0)
             out.append(Part('lash', V[u], [[int(m[i]) for i in q] for q in f], [[tuple(np.array([x + w + 6, y + (0 if z == '2' else 34)]) + (body.VT[j] - lo) / (hi - lo) * [100, 30]) for j in body.FT[i]] for i in sel], None))
     return out
-def hair(sex, V, box, seed=3):
-    """頭髮片：從髮根沿流向長出的弧形髮束，帶透明髮絲貼圖"""
-    rng = np.random.default_rng(seed); S0, dim, org, h = drape.body_sdf(V, .004, .09); sg = S0.reshape(dim[2], dim[1], dim[0])
-    from scipy.ndimage import map_coordinates
-    sd = lambda p: float(map_coordinates(sg, ((np.asarray(p) - org) / h)[::-1][:, None], order=1, mode='nearest')[0])
-    def grad(p): e = .004; q = np.array([sd(p + np.eye(3)[k] * e) - sd(p - np.eye(3)[k] * e) for k in range(3)]); return q / (np.linalg.norm(q) + 1e-9)
-    J = body.joints(V); hv = np.unique(np.concatenate([body.F[i] for i in np.where(body.G == 'body')[0]])); hv = V[hv]; top = hv[:, 1].max(); H = hv[hv[:, 1] > top - .24]; cx = np.array([0, top - .095, (H[H[:, 1] > top - .11][:, 2].max() + H[H[:, 1] > top - .11][:, 2].min()) / 2]); eyeY = J['l-eye____head'][1] if 'l-eye____head' in J else J['eye.L____head'][1]
-    f = [body.F[i] for i in np.where(body.G == 'body')[0]]; S = Surf(V, f); cards = []
-    def scalp(th, ph): d = np.array([np.sin(th) * np.sin(ph), np.cos(ph), np.cos(th) * np.sin(ph)]); r = S.ray(cx + d * .4, -d); return r[0], r[1]
-    def line(th):   # 髮際線：各方位最低的極角
-        a = abs((th + np.pi) % (2 * np.pi) - np.pi); return np.interp(a, [0, .5, .95, 1.25, 1.55, 1.8, 2.3, np.pi], [.86, .90, .98, 1.32, 1.28, 1.55, 2.02, 2.12]) + (.0 if sex == 'male' else .02)
-    whorl = np.array([.02, top, cx[2] - .045])
-    def grow(root, n, length, w, layer, flow, lift, grav, curl, seg=7, tip=.25, k=0):
-        p = root.copy(); P = [p - n * .001]; d = flow / np.linalg.norm(flow); step = length / seg; tw = rng.normal(0, curl)
-        for i in range(seg):
-            t = (i + 1) / seg; gr = grad(p); d = d + np.array([0, -1, 0]) * grav * t + gr * lift * (1 - t) ** 2 + np.cross(gr, d) * tw * .25; d /= np.linalg.norm(d); p = p + d * step; mn = layer * min(1, .35 + 1.4 * t); s = sd(p)
-            if s < mn: p = p + grad(p) * (mn - s); d = p - P[-1]; d /= np.linalg.norm(d)
-            P.append(p.copy())
-        P = np.array(P); T = np.gradient(P, axis=0); T /= np.linalg.norm(T, axis=1, keepdims=True); N = np.array([grad(q) for q in P]); X = np.cross(T, N); X /= np.linalg.norm(X, axis=1, keepdims=True) + 1e-9; N = np.cross(X, T); t = np.linspace(0, 1, seg + 1); ww = w * np.interp(t, [0, .25, .7, 1], [.75, 1, .85, tip]) / 2
-        r = rng.normal(0, .25); X2 = X * np.cos(r) + N * np.sin(r) * t[:, None]; G = np.stack([P - X2 * ww[:, None] - N * .18 * ww[:, None], P + N * .14 * ww[:, None], P + X2 * ww[:, None] - N * .18 * ww[:, None]], 1)
-        x, y, bw, bh = box; c = rng.integers(0, 6) if k == 0 else 6 + rng.integers(0, 2); sl = bw / 8; v, ff, uv = grid(G, (x + c * sl + 1, y, sl - 2, bh)); cards.append((v, ff, uv))
-    U = lambda a, b: rng.uniform(a, b)
-    if sex == 'male':
-        N = 0
-        for ring, (cnt, pf) in enumerate(((9, .12), (15, .3), (20, .48), (24, .66), (26, .84), (26, .97))):
-            for i in range(cnt):
-                th = (i + U(-.4, .4)) / cnt * 2 * np.pi; ph = line(th) * min(.985, pf + U(-.05, .05)); r, n = scalp(th, ph); a = abs((th + np.pi) % (2 * np.pi) - np.pi); fl = r - whorl; fl -= n * (fl @ n); fl /= np.linalg.norm(fl) + 1e-6
-                if a < 1.1: fl = fl + np.array([U(-.35, .35) + .35 * np.sign(r[0] + .012) * (a > .25), -.5 * (pf > .5), .30]); L = U(.10, .13) if pf < .7 else U(.085, .125)
-                elif a < 2.0: L = U(.06, .085) if pf < .8 else U(.038, .055); fl = fl + np.array([0, -.3, -.35])
-                else: L = U(.07, .1) if pf < .7 else U(.05, .08)
-                grow(r, n, L, U(.024, .036), .006 + .011 * (1 - pf) + U(0, .006), fl + n * .06, U(.0, .08), U(.3, .55), .28, tip=.2)
-        for i in range(9):   # 頂部翹起的散髮
-            th = U(0, 2 * np.pi); r, n = scalp(th, U(.1, .6)); fl = r - whorl + np.array([U(-.03, .03), 0, U(-.03, .03)]); fl -= n * (fl @ n); grow(r, n, U(.05, .075), U(.008, .014), .02, fl / np.linalg.norm(fl) + n * U(.1, .4), .1, .35, .5, tip=.1, k=1)
-    else:
-        tie = np.array([0, top - .175, H[:, 2].min() - .012]); 
-        for ring, (cnt, pf) in enumerate(((10, .15), (16, .36), (22, .58), (28, .8), (32, .97))):
-            for i in range(cnt):
-                th = (i + U(-.3, .3)) / cnt * 2 * np.pi; ph = line(th) * min(.985, pf + U(-.03, .03)); r, n = scalp(th, ph); L = np.linalg.norm(tie - r) * 1.12 + .015; p = r.copy(); P = [r - n * .001]; seg = 8; lay = .006 + .008 * (1 - pf) + U(0, .003); part = np.array([(1 if r[0] > .015 else -1) * .55 * max(0, np.cos(th)) * (1 if pf > .3 else .4), 0, 0]); d = None
-                for q in range(seg):
-                    t = (q + 1) / seg; to = tie - p; to /= np.linalg.norm(to) + 1e-6; dd = to * (.5 + t) + part * (1 - t) + np.array([0, .10 * (1 - t), 0]); gr = grad(p); dd -= gr * (dd @ gr) * (1 if t < .9 else .3); dd /= np.linalg.norm(dd); p = p + dd * L / seg * min(1, np.linalg.norm(tie - p) / (L / seg) * .6 + .1); s = sd(p); p = p + grad(p) * max(0, lay - s); P.append(p.copy())
-                P = np.array(P); T = np.gradient(P, axis=0); T /= np.linalg.norm(T, axis=1, keepdims=True) + 1e-9; Nn = np.array([grad(q) for q in P]); X = np.cross(T, Nn); X /= np.linalg.norm(X, axis=1, keepdims=True) + 1e-9; w = U(.026, .036) * np.interp(np.linspace(0, 1, seg + 1), [0, .3, .8, 1], [.9, 1, .7, .4]) / 2; G = np.stack([P - X * w[:, None], P + Nn * .16 * w[:, None], P + X * w[:, None]], 1); x, y, bw, bh = box; c = rng.integers(0, 6); sl = bw / 8; cards.append(grid(G, (x + c * sl + 1, y, sl - 2, bh * .8)))
-        for i in range(34):   # 馬尾
-            a = U(0, 2 * np.pi); rr = np.sqrt(U(0, 1)); L = U(.24, .32); seg = 9; t = np.linspace(0, 1, seg + 1); off = np.array([np.sin(a), 0, np.cos(a)]) * rr; w0 = np.interp(t, [0, .12, .45, .8, 1], [.010, .020, .030, .024, .008]); P = tie + np.stack([off[0] * w0 * 1.25 + .006 * np.sin(t * 3 + a), .012 * np.sin(np.pi * np.minimum(1, t * 4)) - L * np.maximum(0, t - .06), -.030 * np.sin(np.minimum(1, t * 3.2) * np.pi / 2) - .018 + off[2] * w0], 1)
-            for q in range(len(P)):
-                s = sd(P[q]); 
-                if s < .035 and q > 2: P[q, 2] -= .035 - s
-            T = np.gradient(P, axis=0); T /= np.linalg.norm(T, axis=1, keepdims=True); Nn = np.tile(off + np.array([0, 0, -.4]), (len(P), 1)); Nn -= T * np.sum(Nn * T, 1)[:, None]; Nn /= np.linalg.norm(Nn, axis=1, keepdims=True); X = np.cross(T, Nn); w = U(.022, .032) * np.interp(t, [0, .2, .75, 1], [.55, 1, .9, .25]) / 2; G = np.stack([P - X * w[:, None], P + Nn * .2 * w[:, None], P + X * w[:, None]], 1); x, y, bw, bh = box; c = rng.integers(0, 6); sl = bw / 8; cards.append(grid(G, (x + c * sl + 1, y, sl - 2, bh)))
-        for s in (1, -1):   # 兩側八字瀏海
-            for i in range(7): r, n = scalp(s * U(.05, .5), line(.3) * U(.9, .985)); grow(r, n, U(.12, .175), U(.008, .016), .008 + U(0, .006), np.array([s * .55, -.8, .02]), .0, .5, .12, seg=9, tip=.15, k=i % 2)
-    v = np.vstack([c[0] for c in cards]); f, uv, o = [], [], 0
-    for c in cards: f += [[i + o for i in q] for q in c[1]]; uv += c[2]; o += len(c[0])
-    p = Part('hair', v, f, uv); p.cards = len(cards)
-    # 頭皮髮色的高度界線留給貼圖
-    p.scalp = (cx, line); out = [p]
-    na, nb = 40, 14; G = []; per = []
-    for j in range(nb):
-        row = []
-        for i in range(na + 1):
-            th = i / na * 2 * np.pi - np.pi; ph = max(.02, line(th) * j / (nb - 1) * .99); r, n = scalp(th, ph); row.append(r + n * (.0065 * np.interp(j, [0, nb - 4, nb - 1], [1, 1, .05]))); per.append([th, j / (nb - 1), 0])
-        G.append(row)
-    v2, f2, uv2 = grid(np.array(G), (4, 1700, 300, 90)); out.append(orient(Part('cap', v2, f2, uv2, per)))
-    if sex == 'female': 
-        th = np.linspace(0, 2 * np.pi, 15)[:-1]; out.append(tube(tie + np.stack([np.cos(th) * .016, np.sin(th) * .0165, -.022 + 0 * th], 1), .0052, (box[0] + box[2] + 4, box[1], 8, 8), 'tie', True, 6, paint='gold'))
-    return out
+def head(sex): 
+    import hairstyles
+    return hairstyles.Head(body.pose(body.reference(sex), body.arms(body.reference(sex), 1, sex)), 7, sex == 'female')
+def closelips(p):
+    """嘴巴閉合：上下唇內緣對接到同一條線，唇縫就不會透光。p.seam 留給畫唇線用"""
+    ls = [l for l in boundary(p.f) if p.v[l][:, 2].min() > p.v[:, 2].max() - .06 and len(l) > 30 and np.abs(p.v[l][:, 0].mean()) < .004]; l = np.array(max(ls, key=len)); q = p.v[l]; r = p.rest[l]; print('lips', len(ls), len(l), q.min(0).round(4), q.max(0).round(4))
+    a, b = sorted((q[:, 0].argmin(), q[:, 0].argmax())); c1 = np.arange(a, b + 1); c2 = np.r_[np.arange(b, len(l)), np.arange(0, a + 1)]; new = q.copy()
+    for A_, B_ in ((c1, c2), (c2, c1)):
+        o = np.argsort(q[B_, 0]); s = q[B_][o]; m = np.stack([np.interp(q[A_, 0], s[:, 0], s[:, k]) for k in (1, 2)], 1); new[A_, 1:] = (q[A_, 1:] + m) / 2
+    p.v[l] = new; d = np.zeros_like(p.v); d[l] = new - q; nb = {}
+    for f in p.f:
+        for i, j in zip(f, f[1:] + f[:1]): nb.setdefault(i, set()).add(j); nb.setdefault(j, set()).add(i)
+    fixed = set(l.tolist()); ring = fixed
+    for w in (.55, .2):   # 外圈跟著靠攏一點，唇形才圓順
+        nx = {j for i in ring for j in nb[i]} - fixed
+        for i in nx: d[i] = np.mean([d[j] for j in nb[i] if j in ring], 0) * w; p.v[i] += d[i]
+        ring = nx; fixed = fixed | nx
+    p.seam = r
 def assemble(sex):
     V, V0 = body.person(sex, 1), body.person(sex, 0); B = [i for i in np.where(body.G == 'body')[0]]; J = body.joints(V0); hd, nkf, hn, fa = [], [], [], []; bot = J['neck01____head'][1] - (.13 if sex == 'male' else .27)
     AC = g.SP[sex]['cut'] - .16
     for i in B:
         t = body.VT[body.FT[i]].mean(0); c = V0[body.F[i]].mean(0)
-        if t[0] > .63 and t[1] > .14 and abs(c[0]) < .15: hd.append(i)
+        if t[0] > .63 and t[1] > .14 and abs(c[0]) < .15 and c[1] > 1.3: hd.append(i)
         elif t[0] < .16 and .54 < t[1] < .64: hd.append(i)
         elif c[1] > bot and abs(c[0]) < .13 and (c[2] > .045 or (c[1] > J['neck01____head'][1] - .02 and abs(c[0]) < .10)) and .1 < t[0] < .66 and t[1] > .7: nkf.append(i)
         elif t[1] < .22 and .355 < t[0] < .765: hn.append(i)
@@ -132,7 +89,8 @@ def assemble(sex):
     fl = [i for i in fa if V0[body.F[i]].mean(0)[0] > 0]; fr = [i for i in fa if V0[body.F[i]].mean(0)[0] < 0]
     # 袖子裡的手臂縮一點，走動時才不會穿出布面
     VB = V.copy(); bn = g.normals(V, [body.F[i] for i in B]); a0, b0 = J['upperarm01.L____head'], J['lowerarm01.L____head']; q = V0 * [1, 1, 1]; q = np.stack([np.abs(V0[:, 0]), V0[:, 1], V0[:, 2]], 1); al = ((q - a0) @ (b0 - a0)) / np.sum((b0 - a0) ** 2); V = V - bn * (.011 * SM(-al, -g.SP[sex]['cut'] + .02, -g.SP[sex]['cut'] + .10) * (g.ARMW > .5))[:, None]
-    P = [mhpart(sex, 'face', hd, 1595, (4, 4), 'skin', 3000, V, V0), mhpart(sex, 'ears', ears, 1000, (4, 1210), 'skin', 500, V, V0), mhpart(sex, 'neck', nkf, 620, (165, 1200), 'skin', 420, V, V0), mhpart(sex, 'hands', hn, 760, (4, 1370), 'skin', 1500, V, V0), mhpart(sex, 'armL', fl, 700, (330, 1370), 'skin', 160, V, V0), mhpart(sex, 'armR', fr, 700, (330, 1450), 'skin', 160, V, V0)]
+    P = [mhpart(sex, 'face', hd, 1595, (4, 4), 'skin', 4000, V, V0), mhpart(sex, 'ears', ears, 1000, (4, 1210), 'skin', 500, V, V0), mhpart(sex, 'neck', nkf, 620, (165, 1200), 'skin', 420, V, V0), mhpart(sex, 'hands', hn, 760, (4, 1370), 'skin', 1500, V, V0), mhpart(sex, 'armL', fl, 700, (330, 1370), 'skin', 160, V, V0), mhpart(sex, 'armR', fr, 700, (330, 1450), 'skin', 160, V, V0)]
+    closelips(P[0])
     V = VB
     sh = garment(sex, 'shirt', (600, 4, 1010, 1010), 3600); pa = garment(sex, 'pants', (600, 1024, 1010, 1010), 2800); te = garment(sex, 'tee', (330, 1560, 260, 440), 300)
     # 內搭只留前襟看得到的部分
@@ -142,8 +100,8 @@ def assemble(sex):
     P += [sh, pa, te, collar(sex, sh, (1624, 4, 70, 760))]
     for s, x in (('L', 1700), ('R', 1700)): P += shoe(sex, s, (1700, 4, 340, 300))
     for s in 'LR': P += cargo(sex, s, pa, (1700, 320, 200, 300))
-    P += belt(sex, pa, (1700, 640, 330, 40)) + neckgear(sex, te, sh, V, (1700, 720, 0, 0)) + extras(sex, V, (1860, 720, 0, 0)) + eyes(V, (1860, 800, 72, 72)) + hair(sex, V, (1624, 1024, 416, 1000)); return P, V, V0
-COL = dict(crest=(.1, .1, .1), tag=(.75, .5, .15), skin=(.7, .47, .36), shirt=(.05, .05, .06), pants=(.045, .045, .055), tee=(.85, .84, .82), collar=(.08, .08, .09), sole=(.85, .84, .8), upper=(.7, .7, .68), shoecollar=(.05, .05, .06), lace=(.9, .9, .9), pocket=(.1, .1, .12), flap=(.05, .05, .06), strap=(.03, .03, .03), silver=(.6, .6, .62), gold=(.75, .5, .15), belt=(.03, .03, .03), lanyard=(.03, .03, .03), tier=(.75, .5, .15), badge=(.05, .05, .05), strapw=(.02, .02, .02), watch=(.02, .02, .02), eye=(.9, .9, .9), lash=(.02, .02, .02), hair=(.02, .015, .012), cap=(.02, .015, .012))
+    P += belt(sex, pa, (1700, 640, 330, 40)) + neckgear(sex, te, sh, V, (1700, 720, 0, 0)) + extras(sex, V, (1860, 720, 0, 0)) + eyes(V, (1860, 800, 72, 72)); return P, V, V0
+COL = dict(mouth=(.2, .05, .05), crest=(.1, .1, .1), tag=(.75, .5, .15), skin=(.7, .47, .36), shirt=(.05, .05, .06), pants=(.045, .045, .055), tee=(.85, .84, .82), collar=(.08, .08, .09), sole=(.85, .84, .8), upper=(.7, .7, .68), shoecollar=(.05, .05, .06), lace=(.9, .9, .9), pocket=(.1, .1, .12), flap=(.05, .05, .06), strap=(.03, .03, .03), silver=(.6, .6, .62), gold=(.75, .5, .15), belt=(.03, .03, .03), lanyard=(.03, .03, .03), tier=(.75, .5, .15), badge=(.05, .05, .05), strapw=(.02, .02, .02), watch=(.02, .02, .02), eye=(.9, .9, .9), lash=(.02, .02, .02), hair=(.02, .015, .012), cap=(.02, .015, .012))
 if __name__ == '__main__':
     from PIL import Image
     for sex in sys.argv[1:]:

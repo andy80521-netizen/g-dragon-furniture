@@ -1,8 +1,8 @@
 import ctypes, sys, numpy as np, body, bl, bpy, garment as g
 from mathutils.kdtree import KDTree
 L = ctypes.CDLL('./xpbd.so'); fp = lambda a: a.ctypes.data_as(ctypes.c_void_p)
-def body_sdf(v, h=.005, band=.06, noarm=False):
-    lw = g.wsum('lowerarm02', 'wrist', 'finger', 'metacarpal'); fs = [f for f in (body.F[i] for i in np.where(body.G == 'body')[0]) if not (noarm and lw[f].mean() > .3)]; T = np.array([[f[0], f[i], f[i + 1]] for f in fs for i in range(1, len(f) - 1)], np.int32)
+def body_sdf(v, h=.005, band=.06, noarm=False, skip=None):
+    lw = g.wsum('lowerarm02', 'wrist', 'finger', 'metacarpal'); fs = [f for f in (body.F[i] for i in np.where(body.G == 'body')[0]) if not (noarm and lw[f].mean() > .3) and not (skip is not None and skip[f].mean() > .5)]; T = np.array([[f[0], f[i], f[i + 1]] for f in fs for i in range(1, len(f) - 1)], np.int32)
     n = g.normals(v, fs).astype(np.float32); u = np.unique(T); org = (v[u].min(0) - .08).astype(np.float32); dim = (np.ceil((v[u].max(0) + .08 - org) / h)).astype(np.int32); out = np.zeros(int(dim[0]) * int(dim[1]) * int(dim[2]), np.float32)
     L.sdf(fp(v.astype(np.float32).copy(order='C')), fp(n.copy(order='C')), len(T), fp(T), fp(org), ctypes.c_float(h), fp(dim), ctypes.c_float(band), fp(out)); return out, dim, org, h
 def subdiv(v, f, attrs, n=2):

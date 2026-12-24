@@ -88,6 +88,7 @@ def paint(p, sex, V0, X, pos):
         # 背後大雛菊
         f = (z < 0) & tor; s = .40 if male else .27; cy = 1.215 if male else 1.21; stamp(T, D_BACK, np.where(f, .5 - x / s, -1), .5 - (y - cy) / s)
         return T
+    if n == 'mouth': T = Tex(N, rgb('#4a1d1b')); return T
     if n == 'crest': T = Tex(N, CL); fabric(T, pos); stamp(T, D_CH, x * .98 + .01, y * .98 + .01, bump=.0005); return T
     if n == 'tag': T = Tex(N, rgb('#d6a748')); T.r[:] = .3; T.m[:] = .7; return T
     if n == 'pants':
@@ -108,7 +109,7 @@ def paint(p, sex, V0, X, pos):
         return T
     if n == 'skin': return skin(p, sex, V0, X, J)
     if n == 'cap':
-        T = Tex(N, np.array([.30, .30, .30])); T.c *= (.75 + .5 * noise(np.stack([x * 14, y * 1.2, 0 * x], 1), 3.1, 7))[:, None]; T.r[:] = .55; T.a = SM(-y, -1.0, -.86) * 1.; T.a = np.where(y > .86, (noise(np.stack([x * 22, 0 * y, 0 * x], 1), 3, 3) > (y - .84) * 5.2) * 1., 1.); return T
+        T = Tex(N, np.array([.44, .44, .44])); T.c *= (.62 + .76 * noise(np.stack([x * 14, y * 1.2, 0 * x], 1), 3.1, 7))[:, None]; T.r[:] = .55; T.a = SM(-y, -1.0, -.86) * 1.; T.a = np.where(y > .92, (noise(np.stack([x * 22, 0 * y, 0 * x], 1), 3, 3) > (y - .90) * 8) * 1., 1.); return T
     if n in ('silver', 'gold', 'tier', 'earring', 'necklace'):
         T = Tex(N, {'silver': rgb('#b9bcc2'), 'gold': GO, 'tier': np.array([.92, .92, .92])}.get(n, GO)); T.m[:] = .8; T.r[:] = .3; return T
     if n in ('strap', 'strapw', 'shoecollar', 'tie'): T = Tex(N, BK * 1.2); T.r[:] = .7; return T
@@ -131,12 +132,17 @@ def paint(p, sex, V0, X, pos):
         return T
     if n == 'flap': T = Tex(N, CL); fabric(T, np.stack([x * .16, y * .06, 0 * x], 1)); e = np.minimum(np.minimum(x, 1 - x) * .165, (1 - y) * .056); stitch(T, e - .024, x + y); return T
     if n == 'eye':
-        T = Tex(N, rgb('#e9e4e0')); q = X / np.linalg.norm(X, axis=1, keepdims=True); an = np.degrees(np.arccos(np.clip(q[:, 2], -1, 1))); ph = np.arctan2(q[:, 1], q[:, 0]); T.c *= (1 - .25 * SM(an, 30, 60))[:, None]; T.mix(.25 * SM(an, 30, 60), rgb('#c98f86')); ir = SM(-an, -25.5, -23.5); f = noise(np.stack([np.cos(ph) * 4, np.sin(ph) * 4, an * .02], 1), 3, 5); T.mix(ir, rgb('#4a2d1a')); T.c *= (1 + ir * ((f - .5) * 1.4 + .5 * SM(-an, -17, -10) + .35 * SM(-q[:, 1], .05, .3)))[:, None]; T.c *= (1 - .75 * ir * SM(an, 20, 24.5))[:, None]; T.mix(SM(-an, -10.5, -9.5), rgb('#070606'))
-        d = np.hypot(q[:, 0] + .13, q[:, 1] - .17); T.mix(SM(-d, -.062, -.05), [1, 1, 1]); d = np.hypot(q[:, 0] - .12, q[:, 1] + .13); T.mix(.35 * SM(-d, -.045, -.02), [1, 1, 1]); T.c *= (1 - .45 * SM(q[:, 1], .12, .42))[:, None]; T.r[:] = .12; return T
+        T = Tex(N, rgb('#e9e4e0')); q = X / np.linalg.norm(X, axis=1, keepdims=True); an = np.degrees(np.arccos(np.clip(q[:, 2], -1, 1))); ph = np.arctan2(q[:, 1], q[:, 0]); T.c *= (1 - .25 * SM(an, 30, 60))[:, None]; T.mix(.25 * SM(an, 30, 60), rgb('#c98f86')); IR = body.VARIANT[sex]['iris']; S_ = 1.12 if male else 1.22; an = an / S_; ir = SM(-an, -26.5, -24.5); f = noise(np.stack([np.cos(ph) * 4, np.sin(ph) * 4, an * .02], 1), 3, 5); T.mix(ir, rgb(IR)); T.c *= (1 + ir * ((f - .5) * 1.4 + .5 * SM(-an, -17, -10) + .35 * SM(-q[:, 1], .05, .3)))[:, None]; T.c *= (1 - .75 * ir * SM(an, 20.5, 25.5))[:, None]; T.mix(SM(-an, -10.5, -9.5), rgb('#070606'))
+        d = np.hypot(q[:, 0] + .13, q[:, 1] - .17); T.mix(SM(-d, -.080, -.062), [1, 1, 1]); d = np.hypot(q[:, 0] - .12, q[:, 1] + .13); T.mix(.35 * SM(-d, -.045, -.02), [1, 1, 1]); T.c *= (1 - .38 * SM(q[:, 1], .16, .45))[:, None]; T.r[:] = .12; return T
     if n == 'badge':
         T = Tex(N, np.array([.93, .93, .93])); return T   # 正面圖案另外畫
     if n == 'watch': T = Tex(N, rgb('#0a0a0c')); T.r[:] = .2; return T
     raise KeyError(n)
+_SV = None
+def seamv():
+    global _SV
+    if _SV is None: r = body.reference('male'); _SV = np.where(body._seam(r) < 1e-9)[0]
+    return _SV
 def skin(p, sex, V0, X, J):
     N = len(X); x, y, z = X.T; male = sex == 'male'; base = rgb('#d9a283') if male else rgb('#e2ad90'); T = Tex(N, base); n1 = noise(X, 45, 1); n2 = noise(X, 260, 2); T.c *= (1 + .07 * (n1 - .5) + .06 * (n2 - .5))[:, None]; T.h += .00012 * noise(X, 700, 6, 2); T.r[:] = .55
     red = rgb('#c4604e')
@@ -146,40 +152,50 @@ def skin(p, sex, V0, X, J):
         # 五官位置：用 MakeHuman 嘴唇變形的影響範圍當作嘴唇遮罩
         def field(names): d = sum(np.linalg.norm(body.target('mouth/' + q), axis=1) for q in names); d /= d.max(); return d
         if p.name == 'face':
-            lip = LIP(p, X); mouth = LIPC; tip = V0[p.orig][V0[p.orig][:, 2].argmax()]
-            d = np.hypot((ax - .046) / .026, (y - tip[1] - .002) / .020); T.mix((.20 if male else .26) * np.exp(-d ** 2) * (z > .03), red); d = np.linalg.norm((X - tip) / [.014, .012, .02], axis=1); T.mix(.16 * np.exp(-d ** 2), red)
-            T.mix((.50 if male else .62) * lip, rgb('#b8736a') if male else rgb('#c2606a')); T.r += (.38 - T.r) * lip; T.h += .0003 * lip * np.sin(x * 5200 + 6 * n1)
-            ly = mouth[1]; ln = np.exp(-((y - ly - .0015 * np.cos(x * 60)) / .0011) ** 2) * (ax < .024) * (z > .05); T.mix(.8 * ln, rgb('#5c2722'))
-            if male: bd = SM(-y, -tip[1] + .010, -tip[1] + .045) * (z > .0) * (1 - lip); T.mix(.10 * bd * (.6 + .8 * n2), rgb('#5a5560'))
-            # 眼窩、雙眼皮、眼線
-            d = np.hypot((ax - ex) / .024, (y - ey - .001) / .013); T.mix((.20 if male else .26) * np.exp(-d ** 2.0) * (z > .04), rgb('#8a5546')); fold = np.exp(-((y - ey - .0125 + .010 * ((ax - ex) / .02) ** 2 * .55) / .0011) ** 2) * (np.abs(ax - ex) < .018) * (z > .05); T.mix(.5 * fold, rgb('#7a4636')); T.h -= .0006 * fold
-            # 眉毛：一根根的毛
-            t = (ax - (ex - .017)) / .046; mid = ey + (.0232 if male else .0250) + .0036 * np.sin(np.clip(t, 0, 1) * 2.3) - .0095 * np.clip(t - .62, 0, 1); hw = (.0058 if male else .0040) * np.interp(t, [0, .12, .5, 1], [.55, 1, .85, .12]); d = np.abs(y - mid) / hw; ang = (ax * (.55 + 1.2 * np.clip(t, 0, 1)) - y * 1.0) * 1; st = noise(np.stack([ang * 9, (ax + y) * .5, 0 * x], 1), 260, 9, 2); w = SM(-d, -1.05, -.35) * SM(t, -.02, .12) * SM(-t, -1.0, -.86) * (z > .02); T.mix(np.clip(w * (.50 + 1.4 * (st - .3)), 0, .92 if male else .80), rgb('#2a1c15')); 
+            K = body.VARIANT[sex]; sm = cKDTree(np.vstack([p.seam * (1 - t) + np.roll(p.seam, -1, 0) * t for t in np.linspace(0, 1, 12, endpoint=False)])).query(X)[0]; hw_ = np.abs(p.seam[:, 0]).max(); lip = LIP(p, X, sm, hw_); mouth = LIPC; tip = V0[p.orig][V0[p.orig][:, 2].argmax()]; ly = mouth[1]; bl_ = K.get('blush', .16)
+            # 膚色層次：T 字亮、臉側與下頷暗一點，臉才有立體感
+            sd_ = cKDTree(V0[seamv()]).query(X)[0]; kk = SM(-sd_, -.03, -.002); T.mix(.05 * kk, red); side = (1 - kk) * SM(ax, .045, .078) * (z < .10) * (y < ey + .02); T.mix(.10 * side, rgb('#a8664c')); T.mix(.10 * np.exp(-(x / .009) ** 2) * (y > tip[1] - .004) * (y < ey + .03) * (z > .05), rgb('#fff0e2')); T.mix(.12 * np.exp(-((ax - .012) / .004) ** 2) * (y > tip[1] + .006) * (y < ey + .008) * (z > .05), rgb('#a8664c')); T.mix(.08 * np.exp(-np.hypot((ax - .034) / .016, (y - ey + .022) / .008) ** 2) * (z > .04), rgb('#fff0e2'))
+            d = np.hypot((ax - .047) / .024, (y - tip[1] - .008) / .017); T.mix(bl_ * np.exp(-d ** 2) * (z > .03), rgb('#d9705f')); d = np.linalg.norm((X - tip) / [.012, .010, .02], axis=1); T.mix(.12 * np.exp(-d ** 2), red)
+            # 嘴唇：中間深、往外柔和，下唇有光澤
+            lc = rgb(K['lip'][0]); T.mix(K['lip'][1] * lip, lc); T.mix(.35 * lip * np.exp(-(sm / .003) ** 2), lc * .62); T.r += (.30 - T.r) * lip; gl = lip * np.exp(-((y - ly + .0062) / .0022) ** 2) * np.exp(-(x / .009) ** 2); T.mix(.10 * gl, rgb('#ffe3dc')); T.h += .0002 * lip * np.sin(x * 5200 + 6 * n1)
+            ln = np.exp(-(sm / .0011) ** 2) * SM(-ax, -hw_ - .002, -hw_ + .003); T.mix(.80 * ln, rgb('#5a2622'))
+            if male: bd = SM(-y, -tip[1] + .010, -tip[1] + .045) * (z > .0) * (1 - lip); T.mix(.05 * bd * (.6 + .8 * n2), rgb('#5a5560'))
+            # 眼影、眼線：離眼球表面越近越深
+            C = body.V[0] * 0; R0 = np.array([ex, ey, ez]); q = np.stack([ax, y, z], 1) - R0; de = np.linalg.norm(q, axis=1); rim = np.abs(de - p.eyeR); up = SM(q[:, 1], -.004, .002); fr = (q[:, 2] > .004) * (np.abs(q[:, 0]) < .022) * (np.abs(q[:, 1]) < .016)
+            sh = np.exp(-np.hypot(q[:, 0] / .021, (q[:, 1] - .004) / .010) ** 2.4) * (z > .04); T.mix((.16 if male else .26) * sh, rgb('#8d5644') if male else rgb('#a55a4c'))
+            T.mix(((.62 if male else .92) * up + (.16 if male else .26) * (1 - up)) * np.exp(-(rim / (.0014 if male else .0019)) ** 2) * fr, rgb('#20130e'))
+            fold = np.exp(-((q[:, 1] - .0118 + .55 * .010 * (q[:, 0] / .02) ** 2) / .0010) ** 2) * SM(-np.abs(q[:, 0]), -.0185, -.012) * (z > .05); T.mix(.48 * fold, rgb('#74402f')); T.h -= .0006 * fold
+            T.mix(.12 * np.exp(-((q[:, 1] + .0125) / .0022) ** 2) * SM(-np.abs(q[:, 0]), -.014, -.008) * (z > .05), rgb('#fff0e2'))   # 臥蠶
+            # 眉毛：每根毛順著眉形，頭淡尾尖
+            hw0, tilt, hgt = K['brow']; t = (ax - (ex - .0165)) / .0455; tc = np.clip(t, 0, 1); mid = ey + hgt + .0026 * np.sin(tc * 2.5) + tilt * .02 * (tc - .4) - .0100 * np.clip(tc - .66, 0, 1); hw = hw0 * np.interp(t, [0, .10, .45, .75, 1], [.62, .95, 1, .72, .10]); d = (y - mid) / hw
+            ang = ax * np.interp(tc, [0, .25, 1], [.35, 1.1, 1.5]) - (y - mid) * np.interp(tc, [0, .25, 1], [1.3, .75, .45]) * np.sign(.35 - d * .3); st = noise(np.stack([ang * 9, (ax + y) * .4, 0 * x], 1), 330, 9, 2); w = SM(-np.abs(d), -1.02, -.45) * SM(t, -.03, .20) * SM(-t, -1.0, -.90) * (z > .02); T.mix(np.clip(w * (.42 + 1.7 * (st - .32)), 0, .90 if male else .84), rgb('#2a1b14') if male else rgb('#33211a'))
             # 髮際：頭皮漸層髮絲
-            th = np.arctan2(x - p.cx[0], z - p.cx[2]); r = np.linalg.norm(X - p.cx, axis=1); ph = np.arccos(np.clip((y - p.cx[1]) / r, -1, 1)); lim = p.line(th); q = (ph - lim); st = noise(np.stack([th * 30, ph * 2, 0 * x], 1), 5, 11, 2); w = SM(-q, -.10, .06); T.mix(np.clip(w * 1.5 + (st - .5) * 1.4 * (w > .01) * (w < .95), 0, 1) * .94, rgb('#1d1613'))
-            if male: sb = SM(-np.abs(ax - .073), -.008, -.004) * (y > tip[1] + .005) * (y < ey + .03) * (z > -.012) * (z < .022); T.mix(sb * .75 * (st > .35), rgb('#1d1613'))
+            th = np.arctan2(x - p.cx[0], z - p.cx[2]); r = np.linalg.norm(X - p.cx, axis=1); ph = np.arccos(np.clip((y - p.cx[1]) / r, -1, 1)); q2 = ph - p.line(th); st = noise(np.stack([th * 34, ph * 2, 0 * x], 1), 5, 11, 2); w = SM(-q2, -.05, .07); T.mix(np.clip(w * 1.5 + (st - .5) * 1.3 * (w > .01) * (w < .95), 0, 1) * (.32 + .62 * SM(-q2, .04, .14)), rgb('#33261e'))
+            if male: sb = SM(-np.abs(ax - .073), -.008, -.004) * (y > tip[1] + .012) * (y < ey + .03) * (z > -.012) * (z < .022); T.mix(sb * .40 * (st > .35), rgb('#2a1e17'))
         elif p.name == 'neck' : T.mix(.05 * np.ones(N), red)
     else:
         T.mix(.10 + .22 * SM(n1, .5, .8), red)
         if p.name == 'hands': T.c *= .98
     return T
 LIPC = None
-def LIP(p, X):
-    """嘴唇：以變形目標影響最大的頂點為中心，畫出上下唇形"""
+def LIP(p, X, sm, hw):
+    """嘴唇：以唇縫為準往上下長出唇形，上唇有唇峰，下唇圓弧"""
     global LIPC
-    V = p.rest; d = np.linalg.norm(body.target('mouth/mouth-lowerlip-volume-incr'), axis=1)[p.orig] + np.linalg.norm(body.target('mouth/mouth-upperlip-volume-incr'), axis=1)[p.orig]; k = d > d.max() * .25; c = V[k]; w = np.abs(c[:, 0]).max(); up = np.linalg.norm(body.target('mouth/mouth-upperlip-volume-incr'), axis=1)[p.orig]; lo = np.linalg.norm(body.target('mouth/mouth-lowerlip-volume-incr'), axis=1)[p.orig]; ym = (np.average(V[:, 1], weights=up ** 2) + np.average(V[:, 1], weights=lo ** 2)) / 2; LIPC = np.array([0, ym, 0]); print('lip', w, ym, c.min(0), c.max(0))
-    kd = drape.KDTree(len(V)); [kd.insert(q, i) for i, q in enumerate(V)]; kd.balance(); m = np.zeros(len(X), np.float32); near = np.where((np.abs(X[:, 0]) < .035) & (np.abs(X[:, 1] - ym) < .022) & (X[:, 2] > .04))[0]; f = np.clip(d / d.max() * 2.2, 0, 1)
-    for i in near: r = kd.find_n(X[i], 4); ws = np.array([1 / (q[2] + 5e-4) ** 2 for q in r]); m[i] = (f[[q[1] for q in r]] * ws).sum() / ws.sum()
-    G2 = np.zeros(len(X)); t = cKDTree(X[near]); q = t.query(X[near], 40)[1]; G2[near] = m[near][q].mean(1); return SM(G2, .30, .80)
+    V = p.rest; t = lambda n: np.linalg.norm(body.target('mouth/' + n), axis=1)[p.orig]; up, lo = t('mouth-upperlip-volume-incr'), t('mouth-lowerlip-volume-incr'); S_ = p.seam; o = np.argsort(np.abs(S_[:, 0])); sy = np.interp(np.abs(X[:, 0]), np.abs(S_[o, 0]), np.convolve(np.r_[[S_[o, 1][0]] * 2, S_[o, 1], [S_[o, 1][-1]] * 2], np.ones(5) / 5, 'valid')); y0 = S_[:, 1].mean(); LIPC = np.array([0, y0, 0])
+    hl = .60 * (y0 - V[lo > lo.max() * .3][:, 1].min()); hu = .78 * (V[up > up.max() * .3][:, 1].max() - y0); u = np.abs(X[:, 0]) / (hw * .985); c = np.sqrt(np.clip(1 - u ** 2, 0, 1)); d = X[:, 1] - sy; print('lip', hl.round(4), hu.round(4), round(hw, 4))
+    top = hu * c ** 1.1 * (1 - .20 * np.exp(-(u / .13) ** 2) + .06 * np.exp(-((u - .28) / .14) ** 2)); bot = hl * c ** 1.0; e = .0011; w = np.where(d > 0, SM(-d, -top - e, -top + e), SM(d, -bot - e, -bot + e)); return w * SM(-u, -1.03, -.93) * (X[:, 2] > .04)
 def hair_tex(box):
-    """八條髮絲貼圖：六條寬、兩條細；帶透明"""
-    x, y, w, h = [int(q) for q in box]; img = np.zeros((h, w, 4), np.float32); rng = np.random.default_rng(2); sl = w / 8
+    """八條髮絲：0-3 濃密、4-5 半透、6-7 細絲。根部密、尾端分岔變細"""
+    x, y, w, h = [int(q) for q in box]; img = np.zeros((h, w, 4), np.float32); W_ = np.zeros((h, w, 1), np.float32); rng = np.random.default_rng(2); sl = w / 8; yy = np.arange(h) / h
     for c in range(8):
-        for s in range(150 if c < 6 else 46):
-            u0 = rng.normal(.5, .20) if rng.random() < .75 else rng.uniform(.06, .94); u0 = np.clip(u0, .05, .95); conv = rng.uniform(.2, .75); L = rng.uniform(.62, 1.) if s > 25 else 1.; t = np.linspace(0, L, int(h * L)); uu = u0 + (.5 - u0) * conv * t ** 1.8 + .018 * np.sin(t * rng.uniform(3, 9) + rng.uniform(0, 6)); wd = rng.uniform(.9, 1.9) * np.interp(t / L, [0, .7, 1], [1, .85, .25]); sh = rng.uniform(.30, .78) * (1 + .15 * np.sin(t * 5 + s)); px = (c + uu) * sl; row = np.arange(len(t))
-            for dx in range(-2, 3): col = np.clip(np.floor(px) + dx, int(c * sl) + 1, int((c + 1) * sl) - 2).astype(int); cov = np.clip(wd * .5 + .5 - np.abs(col + .5 - px), 0, 1); z = rng.uniform(.55, 1); a = cov[:, None]; img[row, col, :3] = img[row, col, :3] * (1 - a) + sh[:, None] * a; img[row, col, 3] = np.maximum(img[row, col, 3], cov)
+        n = (230, 230, 230, 230, 120, 120, 34, 34)[c]; tufts = rng.uniform(.12, .88, 5 if c < 4 else 4); base = (.43 + .11 * np.sin(yy * 3.4 + c * .2)) * np.interp(yy, [.6, 1], [1, .88])     # 光澤帶
+        for s in range(n):
+            u0 = rng.uniform(.05, .95) if c < 6 else rng.normal(.5, .16); u0 = np.clip(u0, .05, .95); tf = tufts[np.abs(tufts - u0).argmin()]; L = rng.uniform(.72, 1.) if rng.random() < .6 else rng.uniform(.45, .8); t = np.linspace(0, L, max(8, int(h * L))); k = np.clip((t - .45) / .55, 0, 1) ** 1.3 * rng.uniform(.4, .95); uu = u0 + (tf - u0) * k + .008 * np.sin(t * rng.uniform(4, 9) + rng.uniform(0, 6)); wd = rng.uniform(.8, 1.7) * np.interp(t / L, [0, .75, 1], [1, 1, .75]); lum = rng.normal(0, .10); sh = np.clip(base[:len(t)] + lum, .16, .92) * np.interp(t, [0, .12], [.82, 1]); px = (c + uu) * sl; row = np.arange(len(t))
+            for dx in range(-2, 3): col = np.clip(np.floor(px) + dx, int(c * sl) + 1, int((c + 1) * sl) - 2).astype(int); cov = np.clip(wd * .5 + .5 - np.abs(col + .5 - px), 0, 1); a = cov[:, None]; img[row, col, :3] = img[row, col, :3] * (1 - a) + sh[:, None] * a; W_[row, col] = W_[row, col] * (1 - a) + a; img[row, col, 3] = np.maximum(img[row, col, 3], cov)
+        if c < 4: lo, hi = int(c * sl) + 3, int((c + 1) * sl) - 3; img[:int(h * .5), lo:hi, 3] = np.maximum(img[:int(h * .5), lo:hi, 3], np.interp(yy[:int(h * .5)], [0, .3, .46], [1, 1, .0])[:, None])
+    img[..., :3] /= np.maximum(W_, 1e-3); img[..., :3] *= W_ > .004   # 去掉混到底色的黑邊，髮尾才不會變黑
     return x, y, img
-def ao(P, n=20, dist=.16):
+def ao(P, pick, n=20, dist=.16):
     from mathutils import Vector
     v, f, o = [], [], 0
     for p in P:
@@ -187,6 +203,7 @@ def ao(P, n=20, dist=.16):
         v.append(p.v); f += [[i + o for i in q] for q in p.f]; o += len(p.v)
     v = np.vstack(v); S = Surf(v, f); r = np.random.default_rng(0); d = r.normal(size=(n, 3)); d /= np.linalg.norm(d, axis=1, keepdims=True); 
     for p in P:
+        if not pick(p): p.ao = np.ones(len(p.v)); continue
         if p.name in ('hair', 'cap', 'eye', 'lash') : p.ao = np.ones(len(p.v)); continue
         nn = p.n; out = np.zeros(len(p.v)); T = S.t
         for i, (q, m) in enumerate(zip(p.v, nn)):
@@ -210,18 +227,25 @@ def decimate(p):
     if p.tris and nt > p.tris: keep_seams(o, p.f, p.uv); m = o.modifiers.new('d', 'DECIMATE'); m.vertex_group = 'k'; m.vertex_group_factor = 10; m.ratio = p.tris / nt; m.use_collapse_triangulate = True
     e = o.evaluated_get(bpy.context.evaluated_depsgraph_get()); me = e.to_mesh(); me.calc_loop_triangles(); v = np.zeros(len(me.vertices) * 3); me.vertices.foreach_get('co', v); v = bl.U(v.reshape(-1, 3)); u = np.zeros(len(me.loops) * 2); me.uv_layers[0].data.foreach_get('uv', u); u = u.reshape(-1, 2); t = np.array([l.vertices[:] for l in me.loop_triangles]); tl = np.array([l.loops[:] for l in me.loop_triangles]); return v, t, u[tl]
 def compact(p): used = np.unique(np.concatenate(p.f)); m = -np.ones(len(p.v), int); m[used] = np.arange(len(used)); p.v, p.rest = p.v[used], p.rest[used]; p.armw = p.armw[used] if getattr(p, 'armw', None) is not None else None; p.f = [[int(m[i]) for i in q] for q in p.f]; p.orig = p.orig[used] if hasattr(p, 'orig') else None
-def bake(sex):
-    P, V, V0 = assemble(sex); h = [p for p in P if p.name == 'hair'][0]; 
+HEAD = ('face', 'eye', 'lash')
+def bake(sex, only):
+    """only='body'：身體；only='face'：臉與眼睛。兩者用同一張版面，之後各自裁切"""
+    from build import head
+    P, V, V0 = assemble(sex); H_ = head(sex); pick = lambda p: (p.name in HEAD) == (only == 'face')
     for p in P:
         p.tris = p.tris or {'collar': 440, 'sole': 280, 'upper': 460, 'belt': 160, 'necklace': 120, 'cap': 420, 'shoecollar': 80}.get(p.name)
         compact(p); p.n = g.normals(p.v, p.f)
-        if p.name in ('face',): p.cx, p.line = h.scalp
+        if p.name in ('face',): p.cx, p.line = H_.cx, H_.line; e_ = [q for q in P if q.name == 'eye'][0]; p.eyeR = np.linalg.norm(e_.v - e_.center, axis=1).max()
     # 身體零件共用整體法線，接縫才不會有折痕
     bn = g.normals(V, [body.F[i] for i in np.where(body.G == 'body')[0]])
+    # 接縫附近改用共用頭形的法線與膚色，換臉型時脖子才沒有分界
+    vr = body.pose(body.reference(sex), body.arms(body.reference(sex), 1, sex)); br = g.normals(vr, [body.F[i] for i in np.where(body.G == 'body')[0]]); ks = SM(-body._seam(body.reference(sex)), -.022, -.006)[:, None]; bn = bn * (1 - ks) + br * ks; bn /= np.linalg.norm(bn, axis=1, keepdims=True) + 1e-9
     for p in P:
         if p.paint == 'skin': p.n = bn[p.orig]
-    ao(P); C = np.zeros((A, A, 3), np.float32); NM = np.zeros((A, A, 3), np.float32); NM[..., 2] = 1; RM = np.zeros((A, A, 2), np.float32); RM[..., 0] = .8; AL = np.zeros((A, A), np.float32); done = np.zeros((A, A), bool); low = []
+        if p.name == 'face': k = np.linalg.norm(p.v - V[p.orig], axis=1) > 1e-5; p.n[k] = g.normals(p.v, p.f)[k]   # 閉合後的嘴唇
+    ao(P, pick); C = np.zeros((A, A, 3), np.float32); NM = np.zeros((A, A, 3), np.float32); NM[..., 2] = 1; RM = np.zeros((A, A, 2), np.float32); RM[..., 0] = .8; AL = np.zeros((A, A), np.float32); done = np.zeros((A, A), bool); low = []
     for i, p in enumerate(P):
+        if not pick(p): continue
         lv, lt, lu = decimate(p); 
         if p.paint == 'skin': kd = drape.KDTree(len(p.v)); [kd.insert(q, j) for j, q in enumerate(p.v)]; kd.balance(); ln = np.array([p.n[kd.find(q)[1]] for q in lv])
         else: ln = g.normals(lv, lt)
@@ -247,17 +271,17 @@ def bake(sex):
     while d.textlength('GD FURNITURE', font=ImageFont.truetype(F, fs)) < w * 4 - 210: fs += 1
     d.text((168, h_ * 2), 'GD FURNITURE', font=ImageFont.truetype(F, fs), fill=(34, 22, 6), anchor='lm'); ds = Image.fromarray((daisy_img(130, 12, False, (34, 22, 6, 255), (34, 22, 6, 255), (214, 167, 72, 255), 2, False) * 255).astype(np.uint8)); im.paste(ds, (24, h_ * 2 - 65), ds); C[y0:y1, x0:x1] = np.asarray(im.resize((w, h_), Image.LANCZOS), np.float32) / 255
     # 髮絲與睫毛
-    x, y, H = hair_tex((1624, 1024, 416, 1000)); hh, ww = H.shape[:2]; bg = H[..., 3] > .02; ix = ni.distance_transform_edt(~bg, return_distances=False, return_indices=True); C[y:y + hh, x:x + ww] = H[ix[0], ix[1], :3]; AL[y:y + hh, x:x + ww] = H[..., 3]; RM[y:y + hh, x:x + ww] = [.42, 0]; gx = np.gradient(ni.gaussian_filter(H[ix[0], ix[1], 0], .7), axis=1) * 2.2; NM[y:y + hh, x:x + ww] = np.stack([-gx, 0 * gx, np.ones_like(gx)], -1) / np.sqrt(1 + gx ** 2)[..., None]; done[y:y + hh, x:x + ww] = True
-    lx, ly = 1860 + 72 + 6, 800; yy, xx = np.mgrid[0:66, 0:104]; up = yy < 33; fr = np.where(up, yy / 30, (yy - 34) / 30); saw = np.abs(((xx + (fr * 5)) / 6.5) % 1 - .5) * 2; C[ly:ly + 66, lx:lx + 104] = .05
+    lx, ly = 1860 + 72 + 6, 800; yy, xx = np.mgrid[0:66, 0:104]; up = yy < 33; fr = np.where(up, yy / 30, (yy - 34) / 30); saw = np.abs(((xx + (fr * 5)) / 4.4) % 1 - .5) * 2; C[ly:ly + 66, lx:lx + 104] = .05
     for q in P:
         if q.name == 'lash': q.up = np.mean(np.concatenate(q.uv)[:, 1]) < ly + 33
     LASH = (lx, ly); al = np.zeros((66, 104), np.float32)
     # 睫毛根部在哪一側由幾何決定：靠近眼球的一側不透明
     for q in [q for q in P if q.name == 'lash']:
-        uvv = {}; [uvv.setdefault(j, c) for fa, u in zip(q.f, q.uv) for j, c in zip(fa, u)]; e = min((p for p in P if p.name == 'eye'), key=lambda p: np.linalg.norm(p.v.mean(0) - q.v.mean(0))); r = np.linalg.norm(q.v - e.v.mean(0), axis=1); vv = np.array([uvv[j][1] for j in range(len(q.v))]); q.flip = np.corrcoef(vv, r)[0, 1]; base = ly + (0 if q.up else 34); d = np.clip((yy + ly - base) / 30, 0, 1); d = d if q.flip > 0 else 1 - d; a = SM(-(d + (saw * .75)), -(1.02 if q.up else .8), -(.85 if q.up else .6)); sel = up if q.up else ~up; al[sel] = a[sel]
+        uvv = {}; [uvv.setdefault(j, c) for fa, u in zip(q.f, q.uv) for j, c in zip(fa, u)]; e = min((p for p in P if p.name == 'eye'), key=lambda p: np.linalg.norm(p.v.mean(0) - q.v.mean(0))); r = np.linalg.norm(q.v - e.v.mean(0), axis=1); vv = np.array([uvv[j][1] for j in range(len(q.v))]); q.flip = 1 if q.up else -1; base = ly + (0 if q.up else 34); d = np.clip((yy + ly - base) / 30, 0, 1); d = d if q.flip > 0 else 1 - d; a = SM(-(d + (saw * .6)), -(1.0 if q.up else .42), -(.85 if q.up else .25)); sel = up if q.up else ~up; al[sel] = a[sel]
     AL[ly:ly + 66, lx:lx + 104] = al; done[ly:ly + 66, lx:lx + 104] = True; RM[ly:ly + 66, lx:lx + 104] = [.7, 0]
     ix = ni.distance_transform_edt(~done, return_distances=False, return_indices=True); C, NM, RM, AL = C[ix[0], ix[1]], NM[ix[0], ix[1]], RM[ix[0], ix[1]], np.where(done, AL, 1)
+    sex = sex + ('_f' + body.VARIANT[sex]['tag'] if only == 'face' else '_body')
     Image.fromarray((np.clip(np.dstack([C, AL]), 0, 1) * 255).astype(np.uint8)).save(f'out/{sex}_color.png'); Image.fromarray(((NM * .5 + .5) * 255).round().clip(0, 255).astype(np.uint8)).save(f'out/{sex}_normal.png'); Image.fromarray((np.dstack([0 * RM[..., 0], RM[..., 0], RM[..., 1]]).clip(0, 1) * 255).astype(np.uint8)).save(f'out/{sex}_orm.png')
     pickle.dump(dict(low=[dict(name=p.name, paint=p.paint, rigid=p.rigid, v=v, t=t, uv=u, n=n) for p, v, t, u, n in low], V=V), open(f'out/{sex}_low.pkl', 'wb')); print(sex, 'tris', {p.name: len(t) for p, v, t, u, n in low if len(t) > 200}, sum(len(t) for _, _, t, _, _ in low), flush=True)
 if __name__ == '__main__':
-    for s in sys.argv[1:]: bake(s)
+    for a in sys.argv[1:]: s, k = a.split('_'); body.use(s, 0 if k == 'body' else k); bake(s, 'body' if k == 'body' else 'face')
