@@ -289,19 +289,18 @@ export function staffLeaveReason(s: Staff, day: number): StaffLeaveReason | null
   if (s.shift !== "off") return null;
   if ((s.restUntilDay ?? 0) >= day && s.lastDisciplineDay !== day)
     return { kind: "paid", label: "帶薪休假中",
-      detail: `已核准休假至第 ${s.restUntilDay} 天，休假期間照支日薪 ${s.wage ?? 450} 澳幣，結束後自動回原班別。` };
+      detail: `已核准休假至第 ${s.restUntilDay} 天，休假期間照支日薪 ${s.wage ?? 450} 澳幣，結束後${!s.leaveReturnShift || s.leaveReturnShift === "off" ? "回到備用（未排班）" : "自動回原班別"}。` };
   if (s.leaveScheduledDay === day && s.lastDisciplineDay !== day)
     return { kind: "paid", label: "今日帶薪休假",
-      detail: `今日排定獎勵休假，照支日薪 ${s.wage ?? 450} 澳幣，明日回原班別。` };
-  if (s.lastDisciplineDay !== undefined && s.lastDisciplineDay > 0
-      && day - s.lastDisciplineDay <= 1)
+      detail: `今日排定獎勵休假，照支日薪 ${s.wage ?? 450} 澳幣。` };
+  if (s.lastDisciplineDay === day && s.leaveReturnShift)
     return { kind: "unpaid-suspend", label: "留職停薪（停職反省）",
-      detail: `第 ${s.lastDisciplineDay} 天被停職，停職期間不支薪但仍佔編制；重新排班即可回崗位，或開除解除職務。` };
+      detail: `今天停職，不支薪（停職前已上班則照付），${(s.restUntilDay ?? 0) > day ? "之後接著休假，結束後" : "明天"}自動${s.leaveReturnShift === "off" ? "回到備用" : "回原班別"}。` };
   if ((s.leavePendingDays ?? 0) > 0)
     return { kind: "pending", label: "待排帶薪休假",
-      detail: `已核准待排休假 ${s.leavePendingDays} 天，輪排到時照支日薪；目前未分配排班、不支薪但佔編制。` };
-  return { kind: "unassigned", label: "未分配排班（一般輪休）",
-    detail: "目前未排早班／晚班，輪休期間不支薪但佔編制資源；可直接排班回崗位、給帶薪休假，或開除解除職務。" };
+      detail: `已核准待排休假 ${s.leavePendingDays} 天，輪到時照支日薪；目前是備用、不支薪。` };
+  return { kind: "unassigned", label: "備用（未排班）",
+    detail: "目前沒有排早班或晚班，不支薪。可以直接排班，或在集中管理精簡備用人力。" };
 }
 export function paidLeaveMonitorReason(s: Staff, day: number): string | null {
   if (s.shift !== "off") return null;
@@ -314,7 +313,7 @@ export function paidLeaveMonitorReason(s: Staff, day: number): string | null {
   if ((s.leaveBalance ?? 0) >= 4)
     return `累積休假 ${s.leaveBalance} 天未用佔資源`;
   if (staffAttendance(s) < ATTENDANCE_LOW)
-    return `無職務輪休・考勤不達標 ${staffAttendance(s)} 分`;
+    return `備用・考勤不達標 ${staffAttendance(s)} 分`;
   return null;
 }
 
@@ -578,7 +577,11 @@ export interface BranchStaffingPlan {
 // 規劃師分析：給定該店營收潛力（未乘覆蓋係數、未扣宣傳成本）、
 // 目前營收／薪資／淨利與平均日薪，逐一試算每班人數，挑淨利最佳
 // 且偏精簡的編制（淨利接近最佳時選人少的那個，先縮減人事成本）。
+// 人事編排方式：多請一個人，至少要多賺到薪資的幾倍才請。
+export type StaffingMode = "lean" | "balanced" | "max";
+export const STAFF_MODE_FACTOR: Record<StaffingMode, number> = { lean: 5, balanced: 2.4, max: 1.35 };
 export function planBranchStaffing(input: {
+  mode?: StaffingMode;
   potentialGrossDay: number;
   promoCostDay: number;
   avgWage: number;
@@ -593,8 +596,10 @@ export function planBranchStaffing(input: {
   const potential = Math.max(0, input.potentialGrossDay);
   const wage = Math.max(1, input.avgWage || 450);
   const liftAt = input.liftAt ?? (() => 1);
-  // 縮減人事成本優先：試算時把薪資以 1.35 倍影子成本計，邊際增收
-  // 明顯高於薪資（約 1.35 倍以上）才建議擴編；低盈利店則精簡值班。
+  const mode = input.mode ?? "max";
+  const factor = STAFF_MODE_FACTOR[mode];
+  // 試算時把薪資乘上編排方式的倍數，邊際增收高過它才建議擴編；
+  // 倍數越大越省人事，低盈利店則精簡值班。
   // 同時把「團隊營收標準」價值計入試算：未達一致標準的分店，
   // 營收每增加 1 元另計 0.5 元團隊價值，避免只因當地收入低就
   // 一昧精簡壓低營收；達標後此加值封頂、不扭曲擴編判斷。
@@ -604,7 +609,7 @@ export function planBranchStaffing(input: {
       - input.promoCostDay;
     const teamStandardValue = Math.min(
       Math.max(gross, 0), BRANCH_REVENUE_STANDARD_DAY) * 0.5;
-    return gross + teamStandardValue - perShift * 2 * wage * 1.35;
+    return gross + teamStandardValue - perShift * 2 * wage * factor;
   };
   // 每班至少 6 人守住關鍵崗位（店長／銷售／收銀／客服／倉庫／餐飲
   // 合併值班）；人數與營收都無上限，規劃師用邊際增收二分搜尋
@@ -653,12 +658,12 @@ export function planBranchStaffing(input: {
     }
     return leanLo;
   };
-  let perShift = leanestNearBest(netAt, 1.35);
+  let perShift = leanestNearBest(netAt, factor);
   // 不做虧本精簡／擴編：若保守試算的建議讓實際推估淨利明顯低於
-  // 目前，改用實際淨利最佳（同樣偏精簡）的編制。
+  // 目前，改用實際淨利最佳（同樣偏精簡）的編制。只有最大淨利這樣做。
   const actualNetAt = (p: number) =>
     potential * liftAt(p) * branchCoverageFactor(p, p) - input.promoCostDay - p * 2 * wage;
-  if (actualNetAt(perShift) < input.currentNetDay - tolerance) {
+  if (mode === "max" && actualNetAt(perShift) < input.currentNetDay - tolerance) {
     perShift = leanestNearBest(actualNetAt, 1);
   }
   const reserve = Math.max(3, Math.round(perShift * 0.35));
@@ -667,6 +672,8 @@ export function planBranchStaffing(input: {
   const projectedWagesDay = Math.round(perShift * 2 * wage);
   const projectedNetDay = projectedGrossDay - projectedWagesDay;
   const recommendedOnDuty = perShift * 2;
+  // 差距在一成內就維持，免得每按一次又多招幾個人
+  const band = Math.max(2, Math.ceil(input.currentOnDuty * 0.1));
   return {
     perShift,
     reserve,
@@ -679,8 +686,8 @@ export function planBranchStaffing(input: {
       ? projectedWagesDay / projectedGrossDay : 0,
     weeklyWageSaving: Math.round((input.currentWagesDay - projectedWagesDay) * 7),
     weeklyNetDelta: Math.round((projectedNetDay - input.currentNetDay) * 7),
-    action: recommendedOnDuty <= input.currentOnDuty - 2 ? "lean"
-      : recommendedOnDuty >= input.currentOnDuty + 2 ? "expand" : "keep",
+    action: recommendedOnDuty <= input.currentOnDuty - band ? "lean"
+      : recommendedOnDuty >= input.currentOnDuty + band ? "expand" : "keep",
   };
 }
 export const STAFF_NAMES = [

@@ -4,6 +4,8 @@
 // 不換算任何存檔欄位。裝置端的小紀錄（當天時刻、每週挑戰）只放在
 // localStorage，遺失時只影響當天時刻與個人挑戰紀錄，不影響正式進度。
 
+import type { StaffingMode } from "./data";
+
 const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
 
 // ---------------------------------------------------------------- 售價定位
@@ -99,6 +101,28 @@ export const SOLD_OUT_LEAVE = 0.6;
 export function stockFactor(stocked: number): number {
   return stocked <= 0 ? 0 : 1 - SOLD_OUT_LEAVE * (1 - clamp(stocked, 0, 1));
 }
+/** 其他分店也賣共用庫存：全部有貨時營收不變，全部缺貨時剩六成（靠訂單與餐飲） */
+export function branchStockFactor(stocked: number): number {
+  return 0.6 + 0.4 * clamp(stocked, 0, 1);
+}
+/** 一間分店一天出貨幾件：每 A$30,000 營收一件，至少一件 */
+export function branchDailyUnits(gross: number): number {
+  return gross > 0 ? Math.max(1, Math.round(gross / 30000)) : 0;
+}
+/** 依熱賣程度從共用庫存扣貨，不會扣成負數；回傳實際出貨件數 */
+export function drainStock(stock: Record<string, number>, products: { id: string; weight: number }[], units: number): number {
+  const total = products.reduce((a, p) => a + p.weight, 0);
+  if (units <= 0 || total <= 0) return 0;
+  let carry = 0, shipped = 0;
+  for (const p of products) {
+    carry += (units * p.weight) / total;
+    const want = Math.floor(carry + 1e-9);
+    carry -= want;
+    const out = Math.min(stock[p.id] ?? 0, want);
+    if (out > 0) { stock[p.id] = (stock[p.id] ?? 0) - out; shipped += out; }
+  }
+  return shipped;
+}
 /** 工廠每晚補貨：幾項、每項幾件。只夠救急，主要庫存要自己補 */
 export const NIGHT_RESTOCK = { items: 3, qty: 2 } as const;
 
@@ -110,6 +134,36 @@ export const LISTING = {
 /** 每次增發的股數，以及正面消息吸引認購的股數倍率 */
 export const ISSUE_SHARES = 5000;
 export const NEWS_SHARE_SCALE = 0.35;
+
+/** 股價的合理水準：階段、分店數提高它，股數變多會稀釋 */
+export function shareAnchor(stage: string, branchCount: number, shares: number): number {
+  return (stage === "listed" ? 65 : 28) * (1 + 0.04 * Math.max(0, branchCount - 1))
+    * Math.sqrt(100000 / Math.max(10000, shares));
+}
+/** 股價偏離合理水準越多，每天被拉回越多；拉力一定大過利多的總和 */
+export function priceReversion(price: number, stage: string, branchCount: number, shares: number): number {
+  return clamp(0.06 * Math.log(shareAnchor(stage, branchCount, shares) / Math.max(0.01, price)), -0.15, 0.01);
+}
+/** 增發後的股價倍率：新股稀釋，再加短期賣壓 3%；sharesAfter 含新股 */
+export function issuePriceFactor(shares: number, sharesAfter: number): number {
+  return 0.97 * (1 - shares / Math.max(shares * 2, sharesAfter));
+}
+
+// ---------------------------------------------------------------- 物流調度
+// 量大貨款有折扣，但貨款一定要付；運費固定，商品越多越划算。
+export type LogisticsMode = "road" | "air" | "container";
+export const LOGISTICS_LABEL: Record<LogisticsMode, string> = { road: "陸運車隊", air: "空運貨機", container: "貨櫃海運" };
+export const LOGISTICS_LOW_STOCK = 14;
+const LOGISTICS = {
+  road: { fee: 1000, qty: 4, price: 1 }, air: { fee: 5000, qty: 8, price: 0.92 }, container: { fee: 12000, qty: 12, price: 0.85 },
+} as const;
+export function logisticsPlan(mode: LogisticsMode, products: { id: string; cost: number }[], stock: Record<string, number>) {
+  const rule = LOGISTICS[mode];
+  const lines = products.filter((p) => (stock[p.id] ?? 0) < LOGISTICS_LOW_STOCK)
+    .sort((a, b) => (stock[a.id] ?? 0) - (stock[b.id] ?? 0)).slice(0, 8).map((p) => ({ id: p.id, qty: rule.qty, cost: p.cost }));
+  const goods = Math.round(lines.reduce((a, x) => a + x.qty * x.cost, 0) * rule.price);
+  return { lines, units: lines.length * rule.qty, goods, fee: rule.fee, total: goods + rule.fee };
+}
 
 // ---------------------------------------------------------------- 公司規模
 /** 媒體宣傳與裝潢費用：每多一間店 +6% */
@@ -135,7 +189,7 @@ export function questTarget(id: string, base: number, branchCount: number): numb
 // ---------------------------------------------------------------- 補貨
 /** 建議庫存：依商品熱賣程度備約三天份，冷門高價品只備少量 */
 export function restockTarget(popularityShare: number, unitsPerDay: number): number {
-  return clamp(Math.round(popularityShare * unitsPerDay * 3), 3, 40);
+  return clamp(Math.round(popularityShare * unitsPerDay * 3), 3, 120);
 }
 
 // ---------------------------------------------------------------- 現場成果
@@ -260,9 +314,10 @@ export interface TodayStats {
   stay: Record<string, number>; // 今天在各分店待了幾個遊戲分鐘
   soldOut: number; // 想買的東西賣完而離開的客人
   traffic: number; // 今天的客流倍率（趕緊急訂單時會變少）
+  worked: string[]; // 今天已上班、後來停職或改成備用的人（薪水照付）
 }
 export const emptyToday = (): TodayStats =>
-  ({ customers: 0, sales: 0, converted: 0, cash: 0, lost: 0, jobs: {}, solved: [], promoCost: 0, stay: {}, soldOut: 0, traffic: 1 });
+  ({ customers: 0, sales: 0, converted: 0, cash: 0, lost: 0, jobs: {}, solved: [], promoCost: 0, stay: {}, soldOut: 0, traffic: 1, worked: [] });
 
 export interface DayStamp { day: number; totalSales: number; totalCustomers: number; pendingProfit: number }
 const dayKey = (slot: string) => `gdragon-furniture-day-v1:${slot}`;
@@ -302,6 +357,7 @@ export function loadDayProgress(slot: string, stamp: DayStamp): { clock: number;
     lost: Math.max(0, Math.trunc(num(t.lost))), jobs,
     promoCost: Math.max(0, num(t.promoCost)), stay: counts(t.stay),
     soldOut: Math.max(0, Math.trunc(num(t.soldOut))), traffic: clamp(num(t.traffic, 1), 0.3, 1),
+    worked: Array.isArray(t.worked) ? t.worked.filter((x): x is string => typeof x === "string").slice(0, 6000) : [],
     solved: Array.isArray(t.solved) ? ids.filter((id) => (t.solved as unknown[]).includes(id)) : [],
   } };
 }
@@ -338,6 +394,20 @@ export function useLimit(slot: string, key: LimitKey, day: number): boolean {
   state[key] = fresh ? { day, count: 1 } : { day: v.day, count: v.count + 1 };
   writeLocal(limitKey(slot), state);
   return true;
+}
+// 上次選的人事編排方式，只影響建議數字，存在這台裝置
+export const STAFF_MODE_TEXT: Record<StaffingMode, { label: string; note: string }> = {
+  lean: { label: "省人事", note: "值班人數與薪資都最低" },
+  balanced: { label: "平衡", note: "多請的人要明顯賺回薪資才請" },
+  max: { label: "最大淨利", note: "淨利最高，但人數與薪資也最多" },
+};
+const staffModeKey = (slot: string): string => `gdragon-furniture-staffmode-v1:${slot}`;
+export function loadStaffMode(slot: string): StaffingMode {
+  const v = readLocal(staffModeKey(slot));
+  return v === "lean" || v === "max" ? v : "balanced";
+}
+export function saveStaffMode(slot: string, mode: StaffingMode): void {
+  writeLocal(staffModeKey(slot), mode);
 }
 export function clearLimits(slot: string): void {
   limitMemory.set(slot, {});

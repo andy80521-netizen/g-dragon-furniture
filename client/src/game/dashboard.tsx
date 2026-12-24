@@ -329,7 +329,7 @@ function BranchOptionGrid(props: {
         投放媒體宣傳
       </button>
       <button type="button"
-        aria-label={`縮減${b.city}店值班，每班減一人共減兩人，改輪休不裁員`}
+        aria-label={`縮減${b.city}店值班，每班減一人共減兩人，改為備用不裁員`}
         onClick={() => a.onAdjustOnDuty(b.id, -1)}
         className={`${opt} bg-[#dcfce7] text-[#166534]`}>
         縮減值班 -2
@@ -626,13 +626,13 @@ export function DashboardPanel(props: {
           </div>
         </div>
         <button type="button"
-          aria-label={`一鍵重新編排全部分店人事管理，依數據規劃師每週報告建議精簡 ${d.staffingPlan.leanCount} 間擴編 ${d.staffingPlan.expandCount} 間`}
+          aria-label={`重新編排全部分店人事，先比較三種方式再執行，目前建議精簡 ${d.staffingPlan.leanCount} 間擴編 ${d.staffingPlan.expandCount} 間`}
           onClick={props.onRearrangeStaffing}
           className="mt-3 flex min-h-12 w-full items-center justify-center gap-1.5 rounded-2xl bg-[#f5c542] px-3 py-3 font-black text-[#17171c]">
-          <Users size={18} />一鍵重新編排全部分店人事
+          <Users size={18} />重新編排全部分店人事
         </button>
         <p className="mt-1.5 text-[11px] leading-relaxed text-white/70">
-          精簡改輪休不裁員；擴編只在增收高於薪資時。下份報告第 {d.staffingPlan.nextReportDay} 天。
+          精簡是改為備用，不裁員；擴編前會先列出人數與費用。下份報告第 {d.staffingPlan.nextReportDay} 天。
           單店也可點下方分店手動增加／縮減值班。
         </p>
         <button type="button" aria-expanded={openDetail === "staffing-lines"}

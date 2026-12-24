@@ -16,6 +16,7 @@ import {
   type RoleId, type Staff, type StaffRequest, type WeeklyLedger,
 } from "./data";
 import { LISTING } from "./gameplay";
+import { OFF_LABEL, offKind, offSummary, type TrimPlan } from "./staffLeave";
 
 
 // 企業管理系統詳細說明：預設收起，點選項目後才詳列，不一次全部攤開。
@@ -89,13 +90,12 @@ const branchCity = (id: string) =>
   id === "taipei-factory" ? "獨立製造廠" : id === "taipei-hq" ? "總部辦公大樓" : `${BRANCHES.find((b) => b.id === id)?.city ?? id}店`;
 const roleName = (id: string) => ROLES.find((r) => r.id === id)?.name ?? id;
 // 總部無晚班：固定班 9-18，客服部輪班（早段 9-18／晚段 12-21）。
-const shiftLabel = (st: Staff) =>
-  st.branchId === "taipei-hq"
-    ? st.shift === "off" ? "休假"
-      : st.dept === "客服部"
+const shiftLabel = (st: Staff, day: number) =>
+  offKind(st, day) ? OFF_LABEL[offKind(st, day)!] : st.branchId === "taipei-hq"
+    ? st.dept === "客服部"
         ? st.shift === "serviceLate" ? "客服晚段 12-21" : "客服早段 9-18"
         : "固定班 9-18"
-    : st.shift === "morning" ? "早班" : st.shift === "evening" ? "晚班" : "休假";
+    : st.shift === "morning" ? "早班" : "晚班";
 
 export interface HrActions {
   onRaise: (id: number, pct: number) => void;
@@ -122,6 +122,7 @@ export interface HrActions {
   onFillBranchShortage: (branchIds: string[]) => void;
   onRecruitForBranch: (branchId: string, role: RoleId) => void;
   onOpenBranchStaff: (branchId: string) => void;
+  onTrimSpare?: (branchId: string) => void; // 精簡備用人力（先確認才執行）
   // 點休假員工旁邊選項：直接排班回崗位（早／晚班，總部依制度）
   onAssignShift?: (id: number, shift: "morning" | "evening" | "off") => void;
 }
@@ -147,6 +148,7 @@ export function HrPanel(props: {
     weeklyWageSaving: number; weeklyNetDelta: number;
   };
   onRearrangeStaffing?: () => void;
+  spareTrim?: ({ id: string } & TrimPlan)[]; // 備用人力過多的分店
   // 最近一次每週定期考勤分析（結算日產出）；null = 尚未產出第一份
   attendanceReport?: {
     week: number; day: number; avgScore: number;
@@ -300,7 +302,7 @@ export function HrPanel(props: {
   const attBandLabel = attBand === "excellent" ? "考勤優良（≥92 分）"
     : attBand === "ok" ? `考勤達標（${ATTENDANCE_LOW}-91 分）`
     : attBand === "severe" ? `嚴重低考勤（<${ATTENDANCE_SEVERE} 分）`
-    : attBand === "paidleave" ? "無職務休假監控（帶薪／佔編制）"
+    : attBand === "paidleave" ? "休假與備用監控"
     : `考勤不達標（<${ATTENDANCE_LOW} 分）`;
   const attList = attendanceList.filter((s) => perfBranch === "all" || s.branchId === perfBranch);
   const ATT_PAGE_SIZE = 3;
@@ -364,9 +366,9 @@ export function HrPanel(props: {
       <div className="mt-2 rounded-xl bg-[#fff7ed] p-2.5 ring-1 ring-[#fed7aa]"
         aria-label={`${s.name}職務狀態說明`}>
         <p className="text-xs font-bold leading-relaxed text-slate-700">
-          <b>職務狀態：{shiftLabel(s)}</b>
+          <b>職務狀態：{shiftLabel(s, props.day)}</b>
           {reason
-            ? <>・休假原因：<b className="text-[#9a3412]">{reason.label}</b><br />{reason.detail}</>
+            ? <>・未值班原因：<b className="text-[#9a3412]">{reason.label}</b><br />{reason.detail}</>
             : <>・目前在崗值班，照支日薪 {fmt(s.wage ?? 450)}；考勤 {staffAttendance(s)} 分（{attendanceLabel(staffAttendance(s))}）。</>}
         </p>
         <div className="mt-1.5 grid grid-cols-4 gap-1.5" role="group"
@@ -396,12 +398,12 @@ export function HrPanel(props: {
     return (
       <button type="button" aria-expanded={open}
         aria-label={reason
-          ? `點選查看 ${s.name} 休假原因，${reason.label}，旁邊有排班休假開除選項`
-          : `點選查看 ${s.name} 職務狀態說明，${shiftLabel(s)}`}
+          ? `點選查看 ${s.name} 未值班原因，${reason.label}，旁邊有排班休假開除選項`
+          : `點選查看 ${s.name} 職務狀態說明，${shiftLabel(s, props.day)}`}
         onClick={() => { setExpandedStatusId(open ? null : s.id); setConfirmFireId(null); }}
         className={`mt-1.5 flex min-h-9 w-full items-center justify-between rounded-xl px-2.5 py-1.5 text-left text-[11px] font-black ${
           reason ? "bg-[#ffedd5] text-[#9a3412] ring-1 ring-[#fed7aa]" : "bg-slate-50 text-slate-600 ring-1 ring-slate-200"}`}>
-        <span>職務狀態：{shiftLabel(s)}{reason ? `・${reason.label}` : ""}・點選{open ? "收起" : "看說明"}</span>
+        <span>職務狀態：{shiftLabel(s, props.day)}{reason ? `・${reason.label}` : ""}・點選{open ? "收起" : "看說明"}</span>
         {open ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
       </button>
     );
@@ -436,7 +438,7 @@ export function HrPanel(props: {
               {s.name}・{s.dept ? `總部・${s.dept}` : roleName(s.role)}・{RANK_LABEL[s.rank ?? 1]}
             </span>
             <span className="block text-[11px] leading-snug text-slate-500">
-              {branchCity(s.branchId)}・{shiftLabel(s)}
+              {branchCity(s.branchId)}・{shiftLabel(s, props.day)}
               ・能力 {Math.round(s.skill ?? 70)}・培訓 Lv.{s.trainingLv ?? 0}・考勤 {staffAttendance(s)}・警告 {s.warnings ?? 0} 次・日薪 {fmt(s.wage ?? 450)}
             </span>
           </button>
@@ -504,7 +506,7 @@ export function HrPanel(props: {
               {paidLeaveMonitorReason(s, props.day) && <span className="ml-1.5 rounded-full bg-[#7c2d12] px-1.5 py-0.5 text-[10px] font-black text-white">{paidLeaveMonitorReason(s, props.day)}</span>}
             </span>
             <span className="block text-[11px] leading-snug text-slate-500">
-              {branchCity(s.branchId)}・{shiftLabel(s)}
+              {branchCity(s.branchId)}・{shiftLabel(s, props.day)}
               ・遲到 {s.lateCount ?? 0}・缺勤 {s.absentCount ?? 0}・早退 {s.earlyLeaveCount ?? 0}
               ・警告 {s.warnings ?? 0} 次・績效 {staffPerformance(s)}
               ・日薪 {fmt(s.wage ?? 450)}（週薪 {fmt((s.wage ?? 450) * 7)}）
@@ -574,6 +576,31 @@ export function HrPanel(props: {
             {showAllTeams ? "只看前 6 隊" : `看全部 ${teams.length} 隊`}
           </button>
         )}
+        {(props.spareTrim?.length ?? 0) > 0 && (
+          <details className="mt-2 rounded-2xl bg-slate-50 px-3 py-2 text-slate-800">
+            <summary className="min-h-10 cursor-pointer content-center text-sm font-black">
+              備用人力過多：{props.spareTrim!.length} 間分店・可精簡 {props.spareTrim!.reduce((a, x) => a + x.remove.length, 0)} 人
+            </summary>
+            <p className="mt-1 text-xs leading-relaxed text-slate-600">
+              備用是沒有排班、不支薪的人，放著不會多花錢。想整理名冊時才精簡；每店會保留輪休預備人數。
+            </p>
+            <div className="mt-2 flex max-h-72 flex-col gap-1.5 overflow-y-auto">
+              {props.spareTrim!.map((x) => (
+                <div key={x.id} className="flex items-center gap-2 rounded-xl bg-white px-3 py-2">
+                  <div className="min-w-0 flex-1 text-xs font-bold leading-snug">
+                    <b className="text-sm">{branchCity(x.id)}</b>・備用 {x.spare} 人
+                    <br />資遣費 {fmt(x.severance)}
+                  </div>
+                  <button type="button" aria-label={`精簡${branchCity(x.id)}備用員工 ${x.remove.length} 人`}
+                    onClick={() => actions.onTrimSpare?.(x.id)}
+                    className="min-h-10 shrink-0 rounded-xl bg-[#17171c] px-3 text-xs font-black text-white">
+                    精簡 {x.remove.length} 人
+                  </button>
+                </div>
+              ))}
+            </div>
+          </details>
+        )}
         <button type="button" aria-expanded={showPeople} onClick={() => setShowPeople((v) => !v)}
           className="mt-2 min-h-12 w-full rounded-2xl bg-[#17171c] px-3 py-3 text-sm font-black text-white">
           {showPeople ? "收起個人管理" : `展開個人管理（面談 ${pending.length} 件・考勤・獎懲・福利）`}
@@ -613,10 +640,10 @@ export function HrPanel(props: {
               </p>
             )}
             <button type="button"
-              aria-label="一鍵重新編排全部分店人事管理，依數據規劃師每週報告建議精簡或擴編"
+              aria-label="重新編排全部分店人事，先比較三種方式再執行"
               onClick={props.onRearrangeStaffing}
               className="mt-2 flex min-h-12 w-full items-center justify-center gap-1.5 rounded-2xl bg-[#f5c542] px-3 py-3 font-black text-[#17171c]">
-              <Users size={17} />一鍵重新編排全部分店人事
+              <Users size={17} />重新編排全部分店人事
             </button>
           </div>
         )}
@@ -652,7 +679,7 @@ export function HrPanel(props: {
                 </button>
                 <div className="mt-1.5">
                   <ExpandableText dark label="一鍵補齊說明" className="text-[11px] leading-relaxed text-white/70"
-                    text="一鍵補齊會優先補上缺的職位與班別（休假員工先調回缺班，仍不足才招募新人，分店人數無限制）；想親自挑人就按缺的職位去面試，應徵職務包含店長。" />
+                    text="一鍵補齊會優先補上缺的職位與班別（備用員工先調回缺班，仍不足才招募新人，分店人數無限制）；想親自挑人就按缺的職位去面試，應徵職務包含店長。" />
                 </div>
                 <div className="mt-2.5 flex flex-col gap-2">
                   {shortages.map((b) => {
@@ -669,7 +696,7 @@ export function HrPanel(props: {
                             {b.roster.length}/{b.target} 人{b.missing > 0 ? `・缺 ${b.missing} 人` : "・編制足但班別有缺口"}
                           </span>
                           <span className="text-[11px] font-bold text-slate-500">
-                            早班 {b.roster.filter((s) => s.shift === "morning").length}・晚班 {b.roster.filter((s) => s.shift === "evening").length}・休假 {b.roster.filter((s) => s.shift === "off").length}
+                            早班 {b.roster.filter((s) => s.shift === "morning").length}・晚班 {b.roster.filter((s) => s.shift === "evening").length}・{offSummary(b.roster, props.day)}
                           </span>
                         </div>
                         <p className="mt-1 text-xs leading-relaxed text-slate-600">
@@ -752,12 +779,12 @@ export function HrPanel(props: {
                   <div className="font-black text-[#b91c1c]">{fmt(lowWageDay * 7)}</div>
                 </div>
                 <button type="button" aria-pressed={attBand === "paidleave"}
-                  aria-label={`點選監控無職務帶薪休假佔資源員工，共 ${paidLeaveList.length} 人，可點選開除`}
+                  aria-label={`點選查看休假與備用監控名單，共 ${paidLeaveList.length} 人，可點選開除`}
                   onClick={() => selectAttBand("paidleave")}
                   className={`rounded-xl bg-[#fff7ed] px-1 py-2 ${attBand === "paidleave" ? "ring-2 ring-[#7c2d12]" : ""}`}>
-                  <div className="text-[11px] font-bold text-slate-500">無職務休假監控・點選看名單</div>
+                  <div className="text-[11px] font-bold text-slate-500">休假與備用監控・點選看名單</div>
                   <div className="font-black text-[#7c2d12]">監控 {paidLeaveList.length} 人・今日帶薪 {paidLeaveToday.length} 人 {fmt(paidLeaveWageDay)}/日</div>
-                  <div className="text-[10px] font-bold text-slate-500">其餘 {paidLeaveList.length - paidLeaveToday.length} 人未分配排班／待排休假佔編制（今日不支薪）</div>
+                  <div className="text-[10px] font-bold text-slate-500">其餘 {paidLeaveList.length - paidLeaveToday.length} 人備用／待排休假佔編制（今日不支薪）</div>
                 </button>
               </div>
               <div className="mt-1.5 flex flex-wrap gap-1.5" role="group" aria-label="考勤評分分級點選">
@@ -766,7 +793,7 @@ export function HrPanel(props: {
                   ["ok", `達標 ${ATTENDANCE_LOW}-91（${attBandCounts.ok} 人）`],
                   ["low", `不達標 <${ATTENDANCE_LOW}（${attBandCounts.low} 人）`],
                   ["severe", `嚴重 <${ATTENDANCE_SEVERE}（${attBandCounts.severe} 人）`],
-                  ["paidleave", `帶薪休假監控（${attBandCounts.paidleave} 人）`],
+                  ["paidleave", `休假與備用（${attBandCounts.paidleave} 人）`],
                 ] as const).map(([band, label]) => (
                   <button key={band} type="button" aria-pressed={attBand === band}
                     aria-label={`點選顯示${label}員工名單`}
@@ -785,7 +812,7 @@ export function HrPanel(props: {
               <div className="mt-2">
                 <DetailItem title="考勤控管規則" sub="門檻・定期分析・不支薪・資遣費・點開看詳細">
                   <p className="text-xs leading-relaxed text-slate-600">
-                    考勤分數 0-100：準時值班緩慢回升，遲到 -2.5、早退 -1.5、缺勤 -6。
+                    考勤分數 0-100：準時值班緩慢回升，遲到 -2.5、早退 -1.5、缺勤 -6。遲到或早退扣當天薪資 25%，缺勤不支薪。
                     低於 {ATTENDANCE_LOW} 分列入控管名單，低於 {ATTENDANCE_SEVERE} 分為嚴重低考勤。
                     每日打烊結算當日考勤，缺勤當日不支薪；每週結算日定期產出考勤分析，
                     列出低考勤人數、週薪成本與建議解除名單。
@@ -794,8 +821,8 @@ export function HrPanel(props: {
                     崗位缺口可在「人員缺失」一鍵補齊，嚴格控管不必要的人事支出。
                     考勤評分點選式：點優良／達標／不達標／嚴重分級即顯示該組名單，
                     一次只顯示 3 名員工，點「上一組／下一組」切換，勾選跨組保留。
-                    帶薪休假監控隨時列出無職務帶薪休假（照支日薪）、待排帶薪休假、
-                    累積休假過多與無職務輪休又考勤不達標的佔資源員工，可逐人或多選開除。
+                    休假與備用監控列出帶薪休假（照支日薪）、待排帶薪休假、
+                    累積休假過多與考勤不達標的備用員工，可逐人或多選開除。
                   </p>
                 </DetailItem>
               </div>
@@ -1178,7 +1205,7 @@ export function HrPanel(props: {
                 </span>
               </div>
               <p className="mt-1.5 text-xs leading-relaxed text-slate-600">
-                {branchCity(selected.branchId)}・{shiftLabel(selected)}
+                {branchCity(selected.branchId)}・{shiftLabel(selected, props.day)}
                 ・日薪 {fmt(selected.wage ?? 450)}（週薪約 {fmt((selected.wage ?? 450) * 7)}，每週結算）
                 ・能力 {selected.skill ?? 70}・培訓 Lv.{selected.trainingLv ?? 0}
                 ・心情 {Math.round(selected.mood)}・體力 {Math.round(selected.energy)}
