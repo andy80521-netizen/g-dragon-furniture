@@ -2,7 +2,11 @@
 
 開工前先讀這裡。規則見 `CLAUDE.md`。
 
-- 狀態：空閒
+- 狀態：修改中
+- 修改者：Hu 的 Claude
+- 分支：`hu/staff-uniform`（從 `main` 開出）
+- 工作內容：店員新制服 3D 建模（新檔 `client/src/game/uniform.ts`，`scene.ts` 只改店員建立與職位配件）
+- 開始時間：2026-12-25 00:20（雪梨）
 
 ## 最新版
 
