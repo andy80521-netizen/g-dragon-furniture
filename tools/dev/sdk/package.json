@@ -1,0 +1,2 @@
+{ "name": "@hatch/space-sdk", "version": "0.0.0-dev-stub", "private": true, "type": "module",
+  "exports": { ".": "./server.ts", "./client": "./client.ts", "./build": "./build.ts" } }

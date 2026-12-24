@@ -557,7 +557,8 @@ export const branchStandardProgress = (grossDay: number): number =>
 export function branchCoverageFactor(morning: number, evening: number): number {
   const m = Math.max(0, morning);
   const e = Math.max(0, evening);
-  const effective = m + e > 0 ? (2 * m * e) / (m + e) : 0;
+  if (m + e <= 0) return 0; // 整間店沒有人值班就沒有收入
+  const effective = (2 * m * e) / (m + e);
   return 0.35 + 0.89 * (1 - Math.exp(-effective / 10))
     + (effective > 11 ? 0.1 * Math.log(effective / 11) : 0);
 }
@@ -585,9 +586,13 @@ export function planBranchStaffing(input: {
   currentGrossDay: number;
   currentWagesDay: number;
   currentNetDay: number;
+  // 在地宣傳的加成取決於每班人數（人手不足接不住客人）；傳入時
+  // potentialGrossDay 必須是「未含在地宣傳」的潛力。
+  liftAt?: (perShift: number) => number;
 }): BranchStaffingPlan {
   const potential = Math.max(0, input.potentialGrossDay);
   const wage = Math.max(1, input.avgWage || 450);
+  const liftAt = input.liftAt ?? (() => 1);
   // 縮減人事成本優先：試算時把薪資以 1.35 倍影子成本計，邊際增收
   // 明顯高於薪資（約 1.35 倍以上）才建議擴編；低盈利店則精簡值班。
   // 同時把「團隊營收標準」價值計入試算：未達一致標準的分店，
@@ -595,7 +600,7 @@ export function planBranchStaffing(input: {
   // 一昧精簡壓低營收；達標後此加值封頂、不扭曲擴編判斷。
   // 推估營收／薪資／淨利仍用實際薪資呈現。
   const netAt = (perShift: number) => {
-    const gross = potential * branchCoverageFactor(perShift, perShift)
+    const gross = potential * liftAt(perShift) * branchCoverageFactor(perShift, perShift)
       - input.promoCostDay;
     const teamStandardValue = Math.min(
       Math.max(gross, 0), BRANCH_REVENUE_STANDARD_DAY) * 0.5;
@@ -621,10 +626,10 @@ export function planBranchStaffing(input: {
     }
     let lo = 11;
     let hi = 100000;
-    if (potential * coverageDerivative(12) > marginalCost) {
+    if (potential * liftAt(12) * coverageDerivative(12) > marginalCost) {
       while (lo < hi) {
         const mid = Math.floor((lo + hi + 1) / 2);
-        if (potential * coverageDerivative(mid) > marginalCost) lo = mid;
+        if (potential * liftAt(mid) * coverageDerivative(mid) > marginalCost) lo = mid;
         else hi = mid - 1;
       }
       for (let p = Math.max(6, lo - 2); p <= lo + 3; p++) {
@@ -652,13 +657,13 @@ export function planBranchStaffing(input: {
   // 不做虧本精簡／擴編：若保守試算的建議讓實際推估淨利明顯低於
   // 目前，改用實際淨利最佳（同樣偏精簡）的編制。
   const actualNetAt = (p: number) =>
-    potential * branchCoverageFactor(p, p) - input.promoCostDay - p * 2 * wage;
+    potential * liftAt(p) * branchCoverageFactor(p, p) - input.promoCostDay - p * 2 * wage;
   if (actualNetAt(perShift) < input.currentNetDay - tolerance) {
     perShift = leanestNearBest(actualNetAt, 1);
   }
   const reserve = Math.max(3, Math.round(perShift * 0.35));
   const projectedGrossDay = Math.round(
-    potential * branchCoverageFactor(perShift, perShift) - input.promoCostDay);
+    potential * liftAt(perShift) * branchCoverageFactor(perShift, perShift) - input.promoCostDay);
   const projectedWagesDay = Math.round(perShift * 2 * wage);
   const projectedNetDay = projectedGrossDay - projectedWagesDay;
   const recommendedOnDuty = perShift * 2;
@@ -1459,12 +1464,12 @@ export interface Upgrade {
   icon: string;
 }
 export const UPGRADES: Upgrade[] = [
-  { id: "expand", name: "擴大賣場", desc: "賣場面積升級，客流量 +15%/級", baseCost: 15000, maxLevel: 5, icon: "expand" },
+  { id: "expand", name: "擴大賣場", desc: "每級讓現場每分鐘多 1 人進店（受宣傳、天氣等加成）", baseCost: 15000, maxLevel: 5, icon: "expand" },
   { id: "showroom", name: "展示間升級", desc: "展示間更漂亮，滿意度與成交率上升", baseCost: 10000, maxLevel: 5, icon: "sofa" },
   { id: "variety", name: "增加商品種類", desc: "引進更多商品，客單價上升", baseCost: 12000, maxLevel: 5, icon: "boxes" },
-  { id: "ads", name: "廣告宣傳", desc: "打廣告吸引客人，客流量 +20%/級", baseCost: 8000, maxLevel: 5, icon: "megaphone" },
+  { id: "ads", name: "廣告宣傳", desc: "每級讓現場每分鐘多 1.4 人進店（受宣傳、天氣等加成）", baseCost: 8000, maxLevel: 5, icon: "megaphone" },
   { id: "training", name: "員工培訓", desc: "服務品質上升，員工體力消耗變慢", baseCost: 9000, maxLevel: 5, icon: "graduation" },
-  { id: "selfcheckout", name: "自助結帳機", desc: "結帳更快，滿意度上升", baseCost: 11000, maxLevel: 3, icon: "scan" },
+  { id: "selfcheckout", name: "自助結帳機", desc: "每級每分鐘多結帳 2 人、多開 1 條收銀線，滿意度上升", baseCost: 11000, maxLevel: 3, icon: "scan" },
 ];
 
 export type WeatherKind = "sunny" | "cloudy" | "rain" | "snow" | "fog";

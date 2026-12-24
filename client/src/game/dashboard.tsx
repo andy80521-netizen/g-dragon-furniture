@@ -43,6 +43,11 @@ export interface BranchMetric {
   // 預選該分店開啟宣傳管理挑選，keep = 已達標保持盈利。
   growthAction: "staffing" | "promo" | "renovation" | "endorsement" | "media" | "keep";
   price: number; // 0 平價 1 標準 2 精品
+  promoCost: number; // 在地宣傳每日費用
+  promoNet: number; // 依目前人手開啟宣傳的每日淨增收
+  quality: number; // 精品條件 0-1（裝潢＋聲譽）
+  bestPrice: number; // 目前最適合的售價定位
+  stars: number; // 分店星級 0-3
   promo: boolean;
   renovation: number;
   renovationCost: number; // 下一級裝潢花費（滿級 0）
@@ -238,7 +243,7 @@ function AdviceExecuteButton(props: {
   }
   const unaffordable = b.growthAction === "renovation" && props.money < b.renovationCost;
   const costNote = b.growthAction === "renovation" ? `・花費 ${fmt(b.renovationCost)}`
-    : b.growthAction === "promo" ? "・每日 A$800"
+    : b.growthAction === "promo" ? `・每日 ${fmt(b.promoCost)}`
       : b.growthAction === "endorsement" || b.growthAction === "media"
         ? `・已預選${b.city}店` : "";
   // 建議文字旁邊直接放執行按鈕，點了就執行（如裝潢升級 Lv.3）。
@@ -299,11 +304,11 @@ function BranchOptionGrid(props: {
         人員擴編・值班 +2
       </button>
       <button type="button"
-        aria-label={b.promo ? `關閉${b.city}店在地宣傳，每日省八百澳幣`
-          : `增加宣傳，開啟${b.city}店在地宣傳，客流與收入加百分之二十八，每日八百澳幣`}
+        aria-label={b.promo ? `關閉${b.city}店在地宣傳`
+          : `增加宣傳，開啟${b.city}店在地宣傳，每日費用 ${fmt(b.promoCost)}，人手足夠效果才完整`}
         onClick={() => a.onTogglePromo(b.id)}
         className={`${opt} bg-[#fff7ed] text-[#9a3412] ring-1 ring-[#fed7aa]`}>
-        {b.promo ? "關閉在地宣傳" : "增加宣傳 +28%"}
+        {b.promo ? "關閉在地宣傳" : `在地宣傳・每日 ${fmt(b.promoCost)}`}
       </button>
       <button type="button"
         aria-label={`依規劃師建議編排${b.city}店人事，建議編制 ${b.recommended} 人`}
@@ -804,7 +809,7 @@ export function DashboardPanel(props: {
           </span>
         </div>
         <p className="mt-2 text-[11px] leading-relaxed text-white/75">
-          成長點每點 +{fmt(BRANCH_GROWTH_POINT_POTENTIAL)} 營收潛力；落後店有追趕加成，達標後繼續超越。
+          前 12 個成長點每點 +{fmt(BRANCH_GROWTH_POINT_POTENTIAL)} 營收潛力，之後效果遞減；體驗職位和解決瓶頸可帶動全部分店。
         </p>
         <button type="button" aria-expanded={openDetail === "revenue-standard"}
           aria-label={`${openDetail === "revenue-standard" ? "收起" : "點選展開"}各分店營收標準進度與規劃師努力建議`}
@@ -1085,6 +1090,10 @@ export function DashboardPanel(props: {
                         </button>
                       ))}
                     </div>
+                    <p className="mt-1.5 text-xs leading-relaxed text-slate-600">
+                      精品條件 {Math.round(b.quality * 100)}%・目前最適合「{PRICE_LABEL[b.bestPrice]}」・星級 {b.stars}/3
+                      {!b.promo && `・開在地宣傳每天${b.promoNet >= 0 ? `約多賺 ${fmt(b.promoNet)}` : `約少賺 ${fmt(-b.promoNet)}（人手不足）`}`}
+                    </p>
                     <AdviceExecuteButton branch={b} money={d.money}
                       onExecuteAdvice={props.onExecuteAdvice} />
                     <BranchOptionGrid branch={b} money={d.money} actions={branchActions} />

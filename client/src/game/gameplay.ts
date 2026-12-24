@@ -1,0 +1,404 @@
+// 核心玩法規則（純計算，不讀寫存檔）。
+//
+// 存檔原則：這裡的所有規則都由現有存檔欄位即時推算，不新增、不改名、
+// 不換算任何存檔欄位。裝置端的小紀錄（當天時刻、每週挑戰）只放在
+// localStorage，遺失時只影響當天時刻與個人挑戰紀錄，不影響正式進度。
+
+const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
+
+// ---------------------------------------------------------------- 售價定位
+// 精品要靠裝潢與公司聲譽支撐；條件不足時客人會變少。平價適合剛起步
+// 的分店，但單筆毛利薄、吃庫存也吃結帳能力。
+export const PRICE_LABELS = ["平價", "標準", "精品"] as const;
+export const PRICE_TICKET = [0.9, 1, 1.22] as const;
+export function brandQuality(renovation: number, reputation: number): number {
+  return clamp((renovation / 5) * 0.6 + ((reputation - 40) / 60) * 0.4, 0, 1);
+}
+/** 目前所在分店：售價對進店客流的倍率 */
+export function priceTraffic(price: number, quality: number): number {
+  return price === 0 ? 1.32 - 0.12 * quality : price === 2 ? 0.55 + 0.25 * quality : 1;
+}
+/** 其他分店：售價對每日營收潛力的倍率 */
+export function branchPriceFactor(price: number, quality: number): number {
+  return 1.04 * (price === 0 ? 1.08 - 0.2 * quality : price === 2 ? 0.8 + 0.35 * quality : 1);
+}
+export function bestBranchPrice(quality: number): 0 | 1 | 2 {
+  return ([0, 1, 2] as const).reduce((best, p) =>
+    branchPriceFactor(p, quality) > branchPriceFactor(best, quality) + 1e-9 ? p : best, 1);
+}
+
+// ---------------------------------------------------------------- 在地宣傳
+// 費用跟著分店規模走；宣傳帶來的客人要有人接待，每班 6 人的精簡店
+// 幾乎接不住，每班 11 人才能完全發揮。
+export const LOCAL_PROMO_LIFT = 0.28;
+export function promoStaffFit(perShift: number): number {
+  return clamp((perShift - 6) / 5, 0, 1);
+}
+export function promoLift(perShift: number): number {
+  return 1 + LOCAL_PROMO_LIFT * promoStaffFit(perShift);
+}
+export function localPromoCost(potentialWithoutPromo: number): number {
+  return Math.max(800, Math.round((potentialWithoutPromo * 0.1) / 100) * 100);
+}
+
+// ---------------------------------------------------------------- 團體招募
+export const GROUP_HIRE_FEE = 1500;
+
+// ---------------------------------------------------------------- 結帳能力
+/** 每分鐘可完成的結帳人數 */
+export function checkoutCapacity(cashiersOnDuty: number, selfCheckoutLevel: number): number {
+  return 5 + cashiersOnDuty * 3 + selfCheckoutLevel * 2;
+}
+/** 要結帳的人超過結帳能力時，成交機率依比例下降 */
+export function checkoutFactor(arrivals: number, conversion: number, capacity: number): number {
+  const demand = arrivals * conversion;
+  return demand > capacity && demand > 0 ? capacity / demand : 1;
+}
+
+/** 每分鐘最多進店人數：店面大小與店內 100 人上限決定 */
+export const MAX_ARRIVALS = 30;
+export type BottleneckId = "traffic" | "checkout" | "stock" | "staff";
+export interface FlowInput {
+  arrivals: number; conversion: number; capacity: number;
+  /** 庫存補滿／人手補足時的成交率，用來算真正少賺多少 */
+  conversionStocked: number; conversionStaffed: number;
+  /** 客人想買的東西裡，有貨的比例（依熱賣程度加權） */
+  stockRatio: number;
+}
+export function bottleneckLosses(input: FlowInput): { checkout: number; stock: number; staff: number } {
+  return {
+    checkout: 1 - checkoutFactor(input.arrivals, input.conversion, input.capacity),
+    stock: input.stockRatio <= 0 ? 1 : clamp(1 - input.conversion / Math.max(0.1, input.conversionStocked), 0, 1),
+    staff: clamp(1 - input.conversion / Math.max(0.1, input.conversionStaffed), 0, 1),
+  };
+}
+export interface Bottleneck { id: BottleneckId; loss: number; label: string; detail: string }
+export function findBottleneck(input: FlowInput): Bottleneck {
+  const { checkout: checkoutLoss, stock: stockLoss, staff: staffLoss } = bottleneckLosses(input);
+  const pct = (v: number) => `${Math.round(v * 100)}%`;
+  const list: Bottleneck[] = [
+    { id: "checkout", loss: checkoutLoss, label: "結帳排隊",
+      detail: `想結帳的客人比結帳能力多，照目前人手，約 ${pct(checkoutLoss)} 會等不到結帳而離開。` },
+    { id: "stock", loss: stockLoss, label: "商品缺貨",
+      detail: `客人想買的東西有 ${pct(1 - input.stockRatio)} 賣完了，遇到缺貨的客人約六成會直接離開。` },
+    { id: "staff", loss: staffLoss, label: "人手不足",
+      detail: `現場接待人手不夠，成交約少 ${pct(staffLoss)}。` },
+  ];
+  const worst = list.sort((a, b) => b.loss - a.loss)[0]!;
+  if (worst.loss >= 0.03) return worst;
+  if (input.arrivals >= MAX_ARRIVALS - 0.05) return { id: "traffic", loss: 0, label: "這間店客流已滿",
+    detail: "進店人數已到這間店的上限，再打廣告也不會更多。想賺更多，可以提高每位客人的消費，或把力氣放到其他分店。" };
+  return { id: "traffic", loss: 0, label: "客流",
+    detail: "目前人手、庫存和結帳都跟得上，想賺更多就要吸引更多客人。" };
+}
+
+// ---------------------------------------------------------------- 缺貨與補貨
+/** 想買的東西賣完時，直接離開的機率；其餘的人改買別的 */
+export const SOLD_OUT_LEAVE = 0.6;
+/** 缺貨對成交率的影響；stocked = 想買的東西有貨的比例 */
+export function stockFactor(stocked: number): number {
+  return stocked <= 0 ? 0 : 1 - SOLD_OUT_LEAVE * (1 - clamp(stocked, 0, 1));
+}
+/** 工廠每晚補貨：幾項、每項幾件。只夠救急，主要庫存要自己補 */
+export const NIGHT_RESTOCK = { items: 3, qty: 2 } as const;
+
+// ---------------------------------------------------------------- 上櫃上市
+export const LISTING = {
+  otc: { raise: 200000, fee: 50000, level: 5, branches: 3, satisfaction: 68 },
+  listed: { raise: 800000, fee: 150000, level: 10, branches: 6, satisfaction: 75 },
+} as const;
+/** 每次增發的股數，以及正面消息吸引認購的股數倍率 */
+export const ISSUE_SHARES = 5000;
+export const NEWS_SHARE_SCALE = 0.35;
+
+// ---------------------------------------------------------------- 公司規模
+/** 媒體宣傳與裝潢費用：每多一間店 +6% */
+export function companyCostScale(branchCount: number): number {
+  return 1 + Math.max(0, branchCount - 1) * 0.06;
+}
+export function mediaCost(base: number, branchCount: number): number {
+  return Math.round((base * companyCostScale(branchCount)) / 100) * 100;
+}
+export function renovationCost(level: number, branchCount: number): number {
+  return Math.round((20000 * (level + 1) * companyCostScale(branchCount)) / 100) * 100;
+}
+/** 每日任務：獎勵每多一間店 +15%；客人數與營業額目標同步提高 */
+export function questReward(base: number, branchCount: number): number {
+  return Math.round((base * (1 + Math.max(0, branchCount - 1) * 0.15)) / 100) * 100;
+}
+export function questTarget(id: string, base: number, branchCount: number): number {
+  const extra = Math.max(0, branchCount - 1);
+  return id === "customers" ? Math.min(60, base + extra * 2)
+    : id === "sales" ? Math.min(150000, base + extra * 5000) : base;
+}
+
+// ---------------------------------------------------------------- 補貨
+/** 建議庫存：依商品熱賣程度備約三天份，冷門高價品只備少量 */
+export function restockTarget(popularityShare: number, unitsPerDay: number): number {
+  return clamp(Math.round(popularityShare * unitsPerDay * 3), 3, 40);
+}
+
+// ---------------------------------------------------------------- 現場成果
+/** 同一天重複同一職位，效果遞減 */
+export function repeatFactor(timesDoneToday: number): number {
+  return [1, 0.6, 0.35, 0.2][timesDoneToday] ?? 0.1;
+}
+/** 職位任務獎金隨公司規模提高 */
+export function jobRewardScale(branchCount: number): number {
+  return 1 + Math.max(0, branchCount - 1) * 0.25;
+}
+/** 現場成果換成各店成長點：本店最多，同地區次之，其餘分店少量 */
+export const ONSITE_GROWTH = { here: 1.5, region: 1, others: 0.8 } as const;
+
+// ---------------------------------------------------------------- 擴張
+export const GROWTH_FULL_POINTS = 12;
+/** 前 12 點完整計算，之後效果遞減但不封頂 */
+export function effectiveGrowth(points: number): number {
+  const p = Math.max(0, Number.isFinite(points) ? points : 0);
+  return p <= GROWTH_FULL_POINTS ? p
+    : GROWTH_FULL_POINTS + 10 * Math.log(1 + (p - GROWTH_FULL_POINTS) / 10);
+}
+/** 開店費：已開的店越多，下一間越貴 */
+export function openCostMultiplier(ownedBranches: number): number {
+  return 2 + Math.max(0, ownedBranches - 1) * 1.3;
+}
+// ---------------------------------------------------------------- 三星分店
+export interface BranchStars { revenue: boolean; service: boolean; feature: boolean; total: number }
+/** 三星條件隨公司規模提高；revenue = 一致營收標準的倍數 */
+export function starNeeds(branchCount: number): { revenue: number; performance: number; renovation: number } {
+  const extra = Math.max(0, branchCount - 1);
+  return { revenue: 1 + extra * 0.02, performance: Math.min(84, Math.round(78 + extra * 0.15)),
+    renovation: branchCount >= 30 ? 5 : branchCount >= 15 ? 4 : 3 };
+}
+export function branchStars(input: {
+  revenueProgress: number; avgPerformance: number; fullCoverage: boolean;
+  renovation: number; hasCampaign: boolean; branchCount: number;
+}): BranchStars {
+  const need = starNeeds(input.branchCount);
+  const revenue = input.revenueProgress >= need.revenue;
+  const service = input.avgPerformance >= need.performance && input.fullCoverage;
+  const feature = input.renovation >= need.renovation && input.hasCampaign;
+  return { revenue, service, feature, total: Number(revenue) + Number(service) + Number(feature) };
+}
+
+// ---------------------------------------------------------------- 季節
+export interface Season {
+  id: "spring" | "summer" | "autumn" | "winter"; name: string; theme: string;
+  zones: readonly string[]; tip: string;
+}
+export const SEASONS: readonly Season[] = [
+  { id: "spring", name: "春季換新", theme: "臥室與收納", zones: ["bedroom", "office"], tip: "床具、衣櫃與收納特別好賣，先備足庫存。" },
+  { id: "summer", name: "夏日居家", theme: "燈具、植物與浴室", zones: ["lighting", "bathroom"], tip: "燈具、植物與浴室用品熱賣。" },
+  { id: "autumn", name: "開學換新", theme: "兒童與書房", zones: ["kids", "office"], tip: "兒童家具、書桌與辦公椅需求上升。" },
+  { id: "winter", name: "暖冬團聚", theme: "客廳與餐廚", zones: ["living", "kitchen"], tip: "沙發、餐桌與廚具是主角。" },
+];
+export const SEASON_DAYS = 28;
+export const FESTIVAL_TRAFFIC = 1.15;
+export function seasonOf(day: number): { season: Season; dayInSeason: number; festival: boolean; daysToFestival: number } {
+  const d = Math.max(0, Math.trunc(day) - 1);
+  const dayInSeason = (d % SEASON_DAYS) + 1;
+  return {
+    season: SEASONS[Math.floor(d / SEASON_DAYS) % SEASONS.length]!,
+    dayInSeason, festival: dayInSeason > 21, daysToFestival: Math.max(0, 22 - dayInSeason),
+  };
+}
+export function seasonDemand(zone: string, day: number): number {
+  return seasonOf(day).season.zones.includes(zone) ? 1.6 : 1;
+}
+
+// ---------------------------------------------------------------- 章節解鎖
+export type LockablePanel = "dashboard" | "hr" | "company" | "branches" | "hq" | "promo";
+export interface ChapterInput {
+  day: number; level: number; branchCount: number; usedAdvanced: boolean;
+}
+/** 回傳鎖定原因；null = 已開放。已有進度的存檔一律全部開放。 */
+export function panelLock(panel: string, s: ChapterInput): string | null {
+  if (s.day >= 8 || s.branchCount >= 3 || s.usedAdvanced) return null;
+  switch (panel) {
+    case "branches": case "hr": case "promo":
+      return s.level >= 2 || s.branchCount >= 2 ? null : "升到 Lv.2（或第 8 天）開放";
+    case "dashboard": case "company": case "hq":
+      return s.branchCount >= 2 ? null : "開第 2 間店（或第 8 天）開放";
+    default: return null;
+  }
+}
+
+// ---------------------------------------------------------------- 財務重整
+export interface RescueOption { id: "rush" | "clearance" | "cut"; title: string; gain: number; cost: string }
+/** 方案的代價集中寫在這裡，畫面說明與實際執行用同一份 */
+export const RESCUE = {
+  rush: { energy: 40, satisfaction: 12, traffic: 0.7 },
+  clearance: { price: 0.5 },
+  cut: { mood: 30, skill: 5 },
+} as const;
+export function rescueOptions(debt: number, stockCost: number): RescueOption[] {
+  const d = Math.max(0, debt);
+  return [
+    { id: "rush", title: "接緊急大訂單", gain: Math.round(d * 0.5 + 10000),
+      cost: `本店員工體力 −${RESCUE.rush.energy}、滿意度 −${RESCUE.rush.satisfaction}，今天客流 −30%` },
+    { id: "clearance", title: "清倉換現金", gain: Math.round(stockCost * RESCUE.clearance.price), cost: "全部商品庫存減半，以成本五折賣出" },
+    { id: "cut", title: "縮減總部開支", gain: Math.round(d * 0.3 + 10000),
+      cost: `總部員工心情 −${RESCUE.cut.mood}、能力 −${RESCUE.cut.skill}` },
+  ];
+}
+
+// ---------------------------------------------------------------- 裝置端紀錄
+const readLocal = (key: string): unknown => {
+  try { const raw = window.localStorage.getItem(key); return raw ? JSON.parse(raw) : null; } catch { return null; }
+};
+const writeLocal = (key: string, value: unknown): void => {
+  try { window.localStorage.setItem(key, JSON.stringify(value)); } catch { /* 無法使用時略過 */ }
+};
+const num = (v: unknown, fallback = 0) => typeof v === "number" && Number.isFinite(v) ? v : fallback;
+const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
+
+/** 當天的統計；cash = 今天現場收入中，尚在「待結算營利」裡、打烊要入帳的金額 */
+export interface TodayStats {
+  customers: number; sales: number; converted: number; cash: number; lost: number;
+  jobs: Record<string, number>; solved: BottleneckId[];
+  promoCost: number; // 今天到目前為止累計的本店在地宣傳費
+  stay: Record<string, number>; // 今天在各分店待了幾個遊戲分鐘
+  soldOut: number; // 想買的東西賣完而離開的客人
+  traffic: number; // 今天的客流倍率（趕緊急訂單時會變少）
+}
+export const emptyToday = (): TodayStats =>
+  ({ customers: 0, sales: 0, converted: 0, cash: 0, lost: 0, jobs: {}, solved: [], promoCost: 0, stay: {}, soldOut: 0, traffic: 1 });
+
+export interface DayStamp { day: number; totalSales: number; totalCustomers: number; pendingProfit: number }
+const dayKey = (slot: string) => `gdragon-furniture-day-v1:${slot}`;
+const sameStamp = (a: unknown, b: DayStamp): boolean => isObj(a) && a.day === b.day &&
+  a.totalSales === b.totalSales && a.totalCustomers === b.totalCustomers && a.pendingProfit === b.pendingProfit;
+const dayEntries = (slot: string): Record<string, unknown>[] => {
+  const raw = readLocal(dayKey(slot));
+  return (Array.isArray(raw) ? raw as unknown[] : []).filter(isObj);
+};
+export function saveDayProgress(slot: string, stamp: DayStamp, clock: number, today: TodayStats): void {
+  // 送出存檔前就先寫：離開頁面時存檔可能已送達、但來不及收到回覆，
+  // 載入時再挑與存檔相符的那一筆。伺服器確認過的最後一筆永遠保留，
+  // 斷網期間累積再多次失敗的存檔也不會把它擠掉。
+  const old = dayEntries(slot);
+  const confirmed = old.find((e) => e.ok === true);
+  const recent = [{ stamp, clock, today }, ...old.filter((e) => e !== confirmed)].slice(0, 5);
+  writeLocal(dayKey(slot), confirmed ? [...recent, confirmed] : recent);
+}
+export function confirmDayProgress(slot: string, stamp: DayStamp): void {
+  writeLocal(dayKey(slot), dayEntries(slot).map((e) => ({ ...e, ok: sameStamp(e.stamp, stamp) }))
+    .filter((e, i, all) => !e.ok || all.findIndex((x) => x.ok) === i));
+}
+/** 只有與載入的存檔完全對得上才使用，避免套到別的進度 */
+export function loadDayProgress(slot: string, stamp: DayStamp): { clock: number; today: TodayStats } | null {
+  const raw = dayEntries(slot).find((e) => sameStamp(e.stamp, stamp));
+  if (!raw || !isObj(raw.today)) return null;
+  const clock = num(raw.clock, -1);
+  if (clock < 9 * 60 || clock >= 21 * 60) return null;
+  const t = raw.today;
+  const counts = (v: unknown): Record<string, number> => Object.fromEntries(
+    (isObj(v) ? Object.entries(v) : []).slice(0, 60).map(([k, n]) => [k, Math.max(0, Math.trunc(num(n)))]));
+  const jobs = counts(t.jobs);
+  const ids: BottleneckId[] = ["traffic", "checkout", "stock", "staff"];
+  return { clock, today: {
+    customers: Math.max(0, Math.trunc(num(t.customers))), sales: Math.max(0, num(t.sales)),
+    converted: Math.max(0, Math.trunc(num(t.converted))), cash: Math.max(0, num(t.cash)),
+    lost: Math.max(0, Math.trunc(num(t.lost))), jobs,
+    promoCost: Math.max(0, num(t.promoCost)), stay: counts(t.stay),
+    soldOut: Math.max(0, Math.trunc(num(t.soldOut))), traffic: clamp(num(t.traffic, 1), 0.3, 1),
+    solved: Array.isArray(t.solved) ? ids.filter((id) => (t.solved as unknown[]).includes(id)) : [],
+  } };
+}
+
+// 次數限制（同樣只存在裝置端）：避免靠重複按按鈕無限拿錢。
+export type LimitKey = "issue" | "mystery" | "orders" | "meeting";
+export const LIMITS: Record<LimitKey, { days: number; max: number }> = {
+  issue: { days: 7, max: 1 }, mystery: { days: 1, max: 1 }, orders: { days: 1, max: 3 }, meeting: { days: 1, max: 5 },
+};
+const limitKey = (slot: string) => `gdragon-furniture-limits-v1:${slot}`;
+const limitMemory = new Map<string, Record<string, { day: number; count: number }>>();
+const limitState = (slot: string): Record<string, { day: number; count: number }> => {
+  const kept = limitMemory.get(slot);
+  if (kept) return kept;
+  const raw = readLocal(limitKey(slot));
+  const state: Record<string, { day: number; count: number }> = {};
+  if (isObj(raw)) for (const k of Object.keys(LIMITS)) {
+    const v = raw[k];
+    if (isObj(v)) state[k] = { day: num(v.day), count: num(v.count) };
+  }
+  limitMemory.set(slot, state);
+  return state;
+};
+/** 還可以用幾次 */
+export function limitLeft(slot: string, key: LimitKey, day: number): number {
+  const v = limitState(slot)[key];
+  const { days, max } = LIMITS[key];
+  return !v || v.day > day || day - v.day >= days ? max : Math.max(0, max - v.count);
+}
+export function useLimit(slot: string, key: LimitKey, day: number): boolean {
+  if (limitLeft(slot, key, day) <= 0) return false;
+  const state = limitState(slot), v = state[key];
+  const fresh = !v || v.day > day || day - v.day >= LIMITS[key].days;
+  state[key] = fresh ? { day, count: 1 } : { day: v.day, count: v.count + 1 };
+  writeLocal(limitKey(slot), state);
+  return true;
+}
+export function clearLimits(slot: string): void {
+  limitMemory.set(slot, {});
+  writeLocal(limitKey(slot), {});
+  writeLocal(weekCashKey(slot), {});
+}
+
+// 本週已經每日入帳的現場營業額。週結算判斷盈虧時要加回；紀錄遺失就當
+// 0，最多少算，絕不會把還在待結算裡的錢重複計算。
+const weekCashKey = (slot: string) => `gdragon-furniture-weekcash-v1:${slot}`;
+export const weekOf = (day: number): number => Math.floor((day - 1) / 7) + 1;
+export function weekCash(slot: string, day: number): number {
+  const r = readLocal(weekCashKey(slot));
+  return isObj(r) && r.week === weekOf(day) && num(r.lastDay) <= day ? Math.max(0, num(r.amount)) : 0;
+}
+export function addWeekCash(slot: string, day: number, amount: number): void {
+  const r = readLocal(weekCashKey(slot));
+  if (isObj(r) && r.week === weekOf(day) && r.lastDay === day) return; // 同一天只記一次
+  writeLocal(weekCashKey(slot), { week: weekOf(day), lastDay: day, amount: weekCash(slot, day) + amount });
+}
+
+// 每週挑戰：只跟自己比，只存在這台裝置，不進存檔、不給現金。
+export type ChallengeKind = "revenue" | "customers" | "jobs";
+export interface ChallengeState {
+  week: number; kind: ChallengeKind; baseline: number; target: number; done: boolean;
+  medals: number; best: Record<ChallengeKind, number>;
+}
+export interface ChallengeTotals { totalSales: number; totalCustomers: number; tasksDone: number }
+const CHALLENGE_KINDS: readonly ChallengeKind[] = ["customers", "jobs", "revenue"];
+const CHALLENGE_START: Record<ChallengeKind, number> = { customers: 350, jobs: 6, revenue: 900000 };
+export const CHALLENGE_LABEL: Record<ChallengeKind, string> =
+  { customers: "本週迎接客人", jobs: "本週完成職位任務", revenue: "本週現場營業額" };
+const totalOf = (k: ChallengeKind, t: ChallengeTotals) =>
+  k === "revenue" ? t.totalSales : k === "customers" ? t.totalCustomers : t.tasksDone;
+export const challengeProgress = (c: ChallengeState, t: ChallengeTotals): number =>
+  Math.max(0, totalOf(c.kind, t) - c.baseline);
+/** 換週時結束上一週並開始新的一週；目標是自己最佳紀錄再多 5% */
+export function rollChallenge(prev: ChallengeState | null, day: number, totals: ChallengeTotals): ChallengeState {
+  const week = Math.floor((day - 1) / 7) + 1;
+  const valid = prev && prev.week <= week && totalOf(prev.kind, totals) >= prev.baseline ? prev : null;
+  const best = { customers: 0, jobs: 0, revenue: 0, ...(prev?.best ?? {}) };
+  let medals = prev?.medals ?? 0;
+  if (valid) {
+    const p = challengeProgress(valid, totals);
+    const done = valid.done || p >= valid.target;
+    if (done && !valid.done) medals += 1;
+    best[valid.kind] = Math.max(best[valid.kind], p);
+    if (valid.week === week) return { ...valid, done, medals, best };
+  }
+  const kind = CHALLENGE_KINDS[(week - 1) % CHALLENGE_KINDS.length]!;
+  const raw = Math.max(CHALLENGE_START[kind], best[kind] * 1.05);
+  const step = kind === "revenue" ? 10000 : kind === "customers" ? 10 : 1;
+  return { week, kind, baseline: totalOf(kind, totals), target: Math.ceil(raw / step) * step, done: false, medals, best };
+}
+const challengeKey = (slot: string) => `gdragon-furniture-challenge-v1:${slot}`;
+export function loadChallenge(slot: string): ChallengeState | null {
+  const r = readLocal(challengeKey(slot));
+  if (!isObj(r) || !CHALLENGE_KINDS.includes(r.kind as ChallengeKind)) return null;
+  const b = isObj(r.best) ? r.best : {};
+  return { week: Math.trunc(num(r.week, 1)), kind: r.kind as ChallengeKind, baseline: num(r.baseline),
+    target: Math.max(1, num(r.target, 1)), done: r.done === true, medals: Math.max(0, Math.trunc(num(r.medals))),
+    best: { customers: num(b.customers), jobs: num(b.jobs), revenue: num(b.revenue) } };
+}
+export const saveChallenge = (slot: string, c: ChallengeState): void => writeLocal(challengeKey(slot), c);

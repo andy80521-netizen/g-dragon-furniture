@@ -15,6 +15,7 @@ import {
   type BenefitId, type CompanyState, type PrResponseId, type PrState, type PrTopicId,
   type RoleId, type Staff, type StaffRequest, type WeeklyLedger,
 } from "./data";
+import { LISTING } from "./gameplay";
 
 
 // 企業管理系統詳細說明：預設收起，點選項目後才詳列，不一次全部攤開。
@@ -191,6 +192,30 @@ export function HrPanel(props: {
   const topRewardCost = topPerformers.length * TOP_PERFORMER_BONUS;
   const pending = requests.filter((r) => r && r.status === "pending").slice(0, 30);
   const weeklyBenefit = benefitWeeklyCost(benefits);
+
+  // ---- 店長與團隊檢視（只整理名冊，不改任何員工資料） ----
+  const [showPeople, setShowPeople] = useState((props.focusNonce ?? 0) > 0);
+  const [showAllTeams, setShowAllTeams] = useState(false);
+  useEffect(() => { if ((props.focusNonce ?? 0) > 0) setShowPeople(true); }, [props.focusNonce]);
+  const teams = useMemo(() => {
+    const byBranch = new Map<string, Staff[]>();
+    for (const s of staff) byBranch.set(s.branchId, [...(byBranch.get(s.branchId) ?? []), s]);
+    return [...ownedBranches, "taipei-factory", "taipei-hq"].map((id) => {
+      const list = byBranch.get(id) ?? [];
+      const avg = (f: (s: Staff) => number) =>
+        list.length ? Math.round(list.reduce((a, s) => a + f(s), 0) / list.length) : 0;
+      const manager = list.find((s) => s.role === "manager") ?? [...list].sort((a, b) => (b.rank ?? 0) - (a.rank ?? 0))[0];
+      const performance = avg(staffPerformance), energy = avg((s) => s.energy), mood = avg((s) => s.mood);
+      const target = props.branchStaffTargets?.[id] ?? (ownedBranches.includes(id) ? STAFF_PER_BRANCH : 0);
+      const issues = [
+        list.length < target ? `缺 ${target - list.length} 人` : "", list.length && performance < 75 ? "績效偏低" : "",
+        list.length && energy < 55 ? "太累" : "", list.length && mood < 55 ? "士氣低" : "",
+      ].filter(Boolean);
+      return { id, city: branchCity(id), count: list.length, manager: manager?.name ?? "待補", first: manager?.id ?? list[0]?.id,
+        performance, energy, mood, issues };
+    }).sort((a, b) => b.issues.length - a.issues.length || a.performance - b.performance);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [staff, ownedBranches, props.branchStaffTargets, props.staffVersion]);
 
   // ---- 全部分店員工集中管理：人員缺失／績效低於 80／績效高於 90 ----
   const [centralTab, setCentralTab] = useState<"shortage" | "attendance" | "low" | "high">("attendance");
@@ -523,6 +548,38 @@ export function HrPanel(props: {
         </p>
       </DetailItem>
 
+      {/* 先看各店團隊；需要時才展開個人名單 */}
+      <section aria-label="各店團隊" className="rounded-3xl bg-white p-4 shadow-sm">
+        <h3 className="flex items-center gap-1.5 font-black text-[#17171c]"><Users size={18} />各店團隊</h3>
+        <p className="mt-1 text-xs text-slate-500">由店長帶團隊；這裡只看需要你處理的店。</p>
+        <div className="mt-2.5 flex flex-col gap-1.5">
+          {(showAllTeams ? teams : teams.slice(0, 6)).map((t) => (
+            <button key={t.id} type="button" aria-label={`查看${t.city}團隊的個人名單`}
+              onClick={() => { setBranchFilter(t.id); setPerfBranch(t.id); if (t.first) props.onSelectStaff(t.first); setShowPeople(true); }}
+              className={`min-h-12 rounded-2xl px-3 py-2 text-left ${t.issues.length ? "bg-[#fff7ed] ring-1 ring-[#fed7aa]" : "bg-slate-50"}`}>
+              <span className="flex items-baseline justify-between gap-2 text-sm font-black text-[#17171c]">
+                <span className="truncate">{t.city}・店長 {t.manager}</span>
+                <span className="shrink-0 text-xs text-slate-500">{t.count} 人</span>
+              </span>
+              <span className="block text-xs leading-relaxed text-slate-600">
+                績效 {t.performance}・體力 {t.energy}・心情 {t.mood}
+                {t.issues.length > 0 && <b className="text-[#9a3412]">・{t.issues.join("、")}</b>}
+              </span>
+            </button>
+          ))}
+        </div>
+        {teams.length > 6 && (
+          <button type="button" onClick={() => setShowAllTeams((v) => !v)}
+            className="mt-2 w-full rounded-2xl bg-slate-100 py-2.5 text-xs font-black text-slate-600">
+            {showAllTeams ? "只看前 6 隊" : `看全部 ${teams.length} 隊`}
+          </button>
+        )}
+        <button type="button" aria-expanded={showPeople} onClick={() => setShowPeople((v) => !v)}
+          className="mt-2 min-h-12 w-full rounded-2xl bg-[#17171c] px-3 py-3 text-sm font-black text-white">
+          {showPeople ? "收起個人管理" : `展開個人管理（面談 ${pending.length} 件・考勤・獎懲・福利）`}
+        </button>
+      </section>
+      {showPeople && (<>
       {/* 全部分店員工集中管理 */}
       <section aria-label="全部分店員工集中管理" className="rounded-3xl bg-[#17171c] p-4 text-white">
         <h3 className="flex items-center gap-1.5 font-black">
@@ -1183,6 +1240,7 @@ export function HrPanel(props: {
           </div>
         )}
       </section>
+      </>)}
     </div>
   );
 }
@@ -1359,6 +1417,11 @@ export function CompanyPanel(props: {
   const weeklyBenefit = benefitWeeklyCost(props.benefits ?? {});
   const nextSettlement = safeDay % 7 === 0 ? safeDay : safeDay + (7 - (safeDay % 7));
   const maxPrice = Math.max(...priceHistory, c.sharePrice, 1);
+  const canList = (stage: "otc" | "listed"): boolean => {
+    const rule = LISTING[stage];
+    return props.level >= rule.level && props.branches >= rule.branches
+      && props.satisfaction >= rule.satisfaction && props.money >= rule.fee;
+  };
   const req = (ok: boolean, label: string) => (
     <li className={`flex items-center gap-2 text-sm font-bold ${ok ? "text-[#166534]" : "text-slate-500"}`}>
       <span className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[11px] font-black text-white ${ok ? "bg-[#22c55e]" : "bg-slate-300"}`}>{ok ? "✓" : "·"}</span>
@@ -1380,7 +1443,7 @@ export function CompanyPanel(props: {
             <div className="text-[11px] text-white/75">股價（A$）</div>
           </div>
           <div className="rounded-2xl bg-white/12 p-3">
-            <div className="text-lg font-black">{fmt(marketCap)}</div>
+            <div className="whitespace-nowrap text-lg font-black">{marketCap >= 100000 ? `A$${(marketCap / 10000).toLocaleString(undefined, { maximumFractionDigits: 0 })}萬` : fmt(marketCap)}</div>
             <div className="text-[11px] text-white/75">市值</div>
           </div>
           <div className="rounded-2xl bg-white/12 p-3">
@@ -1416,34 +1479,34 @@ export function CompanyPanel(props: {
       {c.stage === "private" && (
         <DetailItem title="申請上櫃（擴大經營第一步）" sub="點開看條件與申請">
           <ul className="flex flex-col gap-1.5">
-            {req(props.level >= 3, `店鋪等級 Lv.3（目前 Lv.${props.level}）`)}
-            {req(props.branches >= 2, `分店 2 間（目前 ${props.branches} 間）`)}
-            {req(props.satisfaction >= 65, `顧客滿意度 65%（目前 ${Math.round(props.satisfaction)}%）`)}
-            {req(props.money >= 80000, `承銷費用 ${fmt(80000)}（目前資金 ${fmt(props.money)}）`)}
+            {req(props.level >= LISTING.otc.level, `店鋪等級 Lv.${LISTING.otc.level}（目前 Lv.${props.level}）`)}
+            {req(props.branches >= LISTING.otc.branches, `分店 ${LISTING.otc.branches} 間（目前 ${props.branches} 間）`)}
+            {req(props.satisfaction >= LISTING.otc.satisfaction, `顧客滿意度 ${LISTING.otc.satisfaction}%（目前 ${Math.round(props.satisfaction)}%）`)}
+            {req(props.money >= LISTING.otc.fee, `承銷費用 ${fmt(LISTING.otc.fee)}（目前資金 ${fmt(props.money)}）`)}
           </ul>
           <button type="button"
-            disabled={!(props.level >= 3 && props.branches >= 2 && props.satisfaction >= 65 && props.money >= 80000)}
+            disabled={!canList("otc")}
             aria-label="申請公司上櫃，募資擴大經營"
             onClick={() => props.onIpo("otc")}
             className="mt-3 flex min-h-12 w-full items-center justify-center gap-1.5 rounded-2xl bg-[#0a7a5c] py-3.5 font-black text-white disabled:bg-slate-300 disabled:text-slate-500">
-            <TrendingUp size={18} />申請上櫃・預計募資約 {fmt(500000)}
+            <TrendingUp size={18} />申請上櫃・預計募資約 {fmt(LISTING.otc.raise)}
           </button>
         </DetailItem>
       )}
       {c.stage === "otc" && (
         <DetailItem title="申請上市（擴大經營第二步）" sub="點開看條件與申請">
           <ul className="flex flex-col gap-1.5">
-            {req(props.level >= 6, `店鋪等級 Lv.6（目前 Lv.${props.level}）`)}
-            {req(props.branches >= 4, `分店 4 間（目前 ${props.branches} 間）`)}
-            {req(props.satisfaction >= 72, `顧客滿意度 72%（目前 ${Math.round(props.satisfaction)}%）`)}
-            {req(props.money >= 250000, `上市費用 ${fmt(250000)}（目前資金 ${fmt(props.money)}）`)}
+            {req(props.level >= LISTING.listed.level, `店鋪等級 Lv.${LISTING.listed.level}（目前 Lv.${props.level}）`)}
+            {req(props.branches >= LISTING.listed.branches, `分店 ${LISTING.listed.branches} 間（目前 ${props.branches} 間）`)}
+            {req(props.satisfaction >= LISTING.listed.satisfaction, `顧客滿意度 ${LISTING.listed.satisfaction}%（目前 ${Math.round(props.satisfaction)}%）`)}
+            {req(props.money >= LISTING.listed.fee, `上市費用 ${fmt(LISTING.listed.fee)}（目前資金 ${fmt(props.money)}）`)}
           </ul>
           <button type="button"
-            disabled={!(props.level >= 6 && props.branches >= 4 && props.satisfaction >= 72 && props.money >= 250000)}
+            disabled={!canList("listed")}
             aria-label="申請公司上市，募資擴大經營"
             onClick={() => props.onIpo("listed")}
             className="mt-3 flex min-h-12 w-full items-center justify-center gap-1.5 rounded-2xl bg-[#7c3aed] py-3.5 font-black text-white disabled:bg-slate-300 disabled:text-slate-500">
-            <TrendingUp size={18} />申請上市・預計募資約 {fmt(2000000)}
+            <TrendingUp size={18} />申請上市・預計募資約 {fmt(LISTING.listed.raise)}
           </button>
         </DetailItem>
       )}
@@ -1451,7 +1514,7 @@ export function CompanyPanel(props: {
         <DetailItem title="資本操作・員工持股" sub={`員工持股 ${props.employeeShares.toLocaleString()} 股・市值約 ${fmt(employeeValue)}`}>
           <p className="text-sm leading-relaxed text-slate-600">
             員工共持有 <b>{props.employeeShares.toLocaleString()} 股</b>，市值約 <b>{fmt(employeeValue)}</b>；
-            員工持股池剩餘 {c.employeeSharePool.toLocaleString()} 股。在「員工培訓管理」可授予優秀員工股份與獎金。
+            員工持股池剩餘 {c.employeeSharePool.toLocaleString()} 股。在「員工集中管理」可授予優秀員工股份與獎金。
           </p>
           <div className="mt-2.5 grid grid-cols-3 gap-1.5">
             <button type="button" aria-label="增發股份募資擴大經營" onClick={props.onIssueShares}
