@@ -2080,7 +2080,7 @@ export function App() {
       (st) => st.role === roleId && shiftOnDuty(st.shift, hour) && !restingRef.current.has(st.id));
   }, [localStaff]);
 
-  const staffModes = useCallback((): { id: number; zone: ZoneId; mode: StaffMode; role: string }[] => {
+  const staffModes = useCallback((): { id: number; zone: ZoneId; mode: StaffMode; role: string; key: string; name: string }[] => {
     const hour = clockRef.current / 60;
     // Scene pool slots are sequential (54 NPCs). Branch rosters are
     // unlimited, so the visited branch renders at most 36 representative
@@ -2112,10 +2112,11 @@ export function App() {
       if (!representatives.includes(s)) representatives.push(s);
     }
     return [...representatives, ...others].map((s, slot) => {
-      if (!shiftOnDuty(s.shift, hour)) return { id: slot, zone: s.zone, mode: "off" as StaffMode, role: s.role };
-      if (restingRef.current.has(s.id)) return { id: slot, zone: s.zone, mode: "rest" as StaffMode, role: s.role };
+      const who = { key: `${s.id}|${s.name}`, name: s.name };   // 外觀與位置跟著員工本人
+      if (!shiftOnDuty(s.shift, hour)) return { id: slot, zone: s.zone, mode: "off" as StaffMode, role: s.role, ...who };
+      if (restingRef.current.has(s.id)) return { id: slot, zone: s.zone, mode: "rest" as StaffMode, role: s.role, ...who };
       const hqIdx = s.branchId === "taipei-hq" ? HQ_DEPARTMENTS.findIndex((d) => d.name === s.dept) : -1;
-      return { id: slot, zone: s.zone, mode: "work" as StaffMode, role: hqIdx >= 0 ? `hq${hqIdx}` : s.role };
+      return { id: slot, zone: s.zone, mode: "work" as StaffMode, role: hqIdx >= 0 ? `hq${hqIdx}` : s.role, ...who };
     });
   }, [localStaff]);
 
@@ -2364,7 +2365,7 @@ export function App() {
       // (or every ~10s as a safety net): avoids rebuilding staff state
       // twice a second and keeps the main thread free for movement.
       const modes = staffModes();
-      const syncKey = modes.map((m) => `${m.id}:${m.mode}:${m.role}`).join("|");
+      const syncKey = modes.map((m) => `${m.key}:${m.mode}:${m.role}`).join("|");
       if (syncKey !== staffSyncKeyRef.current || tickCountRef.current % 20 === 0) {
         staffSyncKeyRef.current = syncKey;
         sceneRef.current?.setStaff(modes);

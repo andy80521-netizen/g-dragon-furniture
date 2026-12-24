@@ -3,9 +3,9 @@ import {
   bestBranchPrice, branchPriceFactor, checkoutFactor, clearLimits, limitLeft, restockTarget, useLimit, effectiveGrowth, emptyToday, findBottleneck,
   loadDayProgress, openCostMultiplier, panelLock, priceTraffic, PRICE_TICKET,
   branchDailyUnits, branchStockFactor, drainStock, loadStaffMode, saveStaffMode, LISTING, ISSUE_SHARES, issuePriceFactor, logisticsPlan, priceReversion, shareAnchor, companyCostScale, mediaCost, questReward, questTarget, renovationCost, starNeeds, branchStars, stockFactor,
-  promoLift, rescueOptions, rollChallenge, saveDayProgress, seasonOf,
+  promoLift, rescueOptions, rollChallenge, saveDayProgress, seasonOf, staffAppearance,
 } from "./gameplay";
-import { planBranchStaffing } from "./data";
+import { makeBranchStaff, makeHqStaff, planBranchStaffing, STAFF_NAMES } from "./data";
 
 beforeEach(() => {
   const m = new Map<string, string>();
@@ -144,4 +144,18 @@ test("三種編排方式：省人事人最少，最大淨利淨利最高；按�
   expect(lean.projectedPayrollRatio).toBeLessThan(max.projectedPayrollRatio); expect(max.projectedNetDay).toBeGreaterThan(lean.projectedNetDay);
   expect(plan("max", max.recommendedOnDuty, 465).action).toBe("keep");
   expect(loadStaffMode("sunny")).toBe("balanced"); saveStaffMode("sunny", "lean"); expect(loadStaffMode("sunny")).toBe("lean");
+});
+
+test("店員外觀跟著名字：同名永遠一樣、男女符合名字、各款都用得到", () => {
+  expect(staffAppearance("Emma Chen")).toEqual(staffAppearance("Emma Chen"));
+  for (const n of ["Emma", "Charlotte", "Sofia Rossi", "Tilda Wu"]) expect(staffAppearance(n).female).toBe(true);
+  for (const n of ["Alex", "Kevin", "Marco Kim", "Soren Tang"]) expect(staffAppearance(n).female).toBe(false);
+  const names = [...STAFF_NAMES, ...makeHqStaff(0).map((x) => x.name)];
+  for (let i = 1; i < 12; i += 1) names.push(...makeBranchStaff(`b${i}`, i, new Set(names), i * 100).map((x) => x.name));
+  const looks = names.map(staffAppearance), women = looks.filter((a) => a.female).length / looks.length;
+  expect(women).toBeGreaterThan(0.35); expect(women).toBeLessThan(0.65);
+  for (const female of [true, false]) for (const k of ["face", "style", "hair"] as const) {
+    const group = looks.filter((a) => a.female === female);
+    for (let v = 0; v < 6; v += 1) expect(group.filter((a) => a[k] === v).length / group.length).toBeGreaterThan(0.06);
+  }
 });

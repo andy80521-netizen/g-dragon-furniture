@@ -7,7 +7,8 @@ import * as THREE from "three";
 import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
 import { Crowd, type CrowdLook } from "./crowd";
 import { makeStaffHat } from "./staffHats";
-import { loadStaffModels, makeUniformPerson, STAFF_HAIR_FEMALE, STAFF_HAIR_MALE, type UniformPerson } from "./uniform";
+import { loadStaffModels, makeUniformPerson, STAFF_HAIR_FEMALE, STAFF_HAIR_MALE, type StaffLook, type UniformPerson } from "./uniform";
+import { staffAppearance, type StaffAppearance } from "./gameplay";
 import { INTERACTABLES, MAP_SCALE, ZONES, zoneAt, type WeatherKind, type ZoneId } from "./data";
 
 export interface SaleResult { converted: boolean; amount: number; productName: string }
@@ -68,7 +69,7 @@ export interface SceneApi {
   closeStore: () => number;
   getCrowd: () => { inStore: number; queueing: number; openLanes: number };
   setFootfall: (perMinute: number) => void;
-  setStaff: (list: { id: number; zone: ZoneId; mode: StaffMode; role?: string }[]) => void;
+  setStaff: (list: { id: number; zone: ZoneId; mode: StaffMode; role?: string; key?: string; name?: string }[]) => void;
   setPlayerMode: (mode: "manager" | "customer") => void;
   setPlayerRole: (role: string | null) => void;
   addTrash: () => void;
@@ -112,7 +113,7 @@ interface Person {
   accessories?: Record<string, THREE.Group>;
   accessoryBuilders?: Record<string, () => THREE.Group>;
   // 店員的寫實模型才有：換職位帽與識別證、關節彎曲、遠近細緻度
-  uniform?: Pick<UniformPerson, "setUniformRole" | "flex" | "setDetail">;
+  uniform?: Pick<UniformPerson, "setUniformRole" | "flex" | "setDetail" | "setLook">;
   mats?: { shirt: THREE.MeshStandardMaterial; pants: THREE.MeshStandardMaterial;
     skin: THREE.MeshStandardMaterial; hair: THREE.MeshStandardMaterial };
 }
@@ -950,6 +951,9 @@ function addRoleAccessories(p: Person) {
   p.accessories = {};
   p.accessoryBuilders = builders;
 }
+const staffLook = (a: Pick<StaffAppearance, "female" | "face" | "style" | "hair" | "skin">): StaffLook => ({
+  female: a.female, face: a.face, style: a.style, hair: (a.female ? STAFF_HAIR_FEMALE : STAFF_HAIR_MALE)[a.hair]!, skin: ["#f2c49b", "#e8b088", "#c98a5e", "#f7d2ae"][a.skin]!,
+});
 function setPersonRole(p: Person, role: string | null) {
   p.uniform?.setUniformRole(role);
   if (!p.accessories) return;
@@ -5270,7 +5274,7 @@ export function createScene(canvas: HTMLCanvasElement, cb: SceneCallbacks): Scen
   let poseBaseY = 0;
   let returnPos: THREE.Vector2 | null = null;
 
-  interface StaffNpc { person: Person; mode: StaffMode; zone: ZoneId; target: THREE.Vector2; path: THREE.Vector2[]; wait: number; id: number; role: string; patrolIdx: number }
+  interface StaffNpc { person: Person; mode: StaffMode; zone: ZoneId; target: THREE.Vector2; path: THREE.Vector2[]; wait: number; id: number; role: string; patrolIdx: number; key: string; female: boolean }
   const STAFF_POOL = 54; // branch representatives (up to 36 rendered; roster unlimited) + factory 10 + 8 HQ department heads
   const staffNpcs: StaffNpc[] = [];
   void loadStaffModels(async () => {
@@ -5280,7 +5284,7 @@ export function createScene(canvas: HTMLCanvasElement, cb: SceneCallbacks): Scen
     if (ok || disposed) return;
     // 新模型載入失敗（例如瀏覽器不支援）：換回簡單模型，店員不會消失
     for (const [i, npc] of staffNpcs.entries()) {
-      const female = i % 2 === 1, role = npc.role || null;
+      const female = npc.female, role = npc.role || null;
       const old = makePerson({ shirt: "#ffffff", pants: female ? "#2a2a30" : "#17171c", uniform: true, female, skirt: female, hairStyle: female ? 2 : 0, seed: i + 1 });
       npc.person.group.remove(npc.person.body); npc.person.group.add(old.body); npc.person.group.scale.copy(old.group.scale);
       Object.assign(npc.person, { body: old.body, legL: old.legL, legR: old.legR, armL: old.armL, armR: old.armR, uniform: undefined });
@@ -5288,17 +5292,12 @@ export function createScene(canvas: HTMLCanvasElement, cb: SceneCallbacks): Scen
     }
   });
   for (let i = 0; i < STAFF_POOL; i++) {
-    // 臉型、髮型、髮色依編號固定混搭：每次開遊戲都一樣，前六位各用一款，之後錯開
-    const female = i % 2 === 1, look = Math.floor(i / 2), lap = Math.floor(look / 6);
-    const model = makeUniformPerson({
-      skin: ["#f2c49b", "#e8b088", "#c98a5e", "#f7d2ae"][look % 4]!,
-      hair: (female ? STAFF_HAIR_FEMALE : STAFF_HAIR_MALE)[(look + 2 * lap) % 6]!,
-      female, face: look % 6, style: (look + lap) % 6,
-    }, i + 1, makeStaffHat);
+    // 先當作預備人員，員工上場時才換成本人的外觀（見 setStaff）
+    const female = i % 2 === 1, model = makeUniformPerson(staffLook({ female, face: 0, style: 0, hair: 0, skin: 0 }), i + 1, makeStaffHat);
     const p: Person = { ...model, uniform: model };
     p.group.visible = false;
     scene.add(p.group);
-    staffNpcs.push({ person: p, mode: "off", zone: "entrance", target: new THREE.Vector2(0, 0), path: [], wait: Math.random() * 3, id: i, role: "", patrolIdx: i });
+    staffNpcs.push({ person: p, mode: "off", zone: "entrance", target: new THREE.Vector2(0, 0), path: [], wait: Math.random() * 3, id: i, role: "", patrolIdx: i, key: "", female });
   }
   const zoneCenter = (id: ZoneId) => {
     const zn = ZONES.find((z) => z.id === id) ?? ZONES[10]!;
@@ -7409,10 +7408,21 @@ export function createScene(canvas: HTMLCanvasElement, cb: SceneCallbacks): Scen
     },
     setFootfall(perMinute) { footfallPerMinute = perMinute; },
     setStaff(list) {
-      const active = new Set(list.map((i) => i.id));
-      for (const npc of staffNpcs) if (!active.has(npc.id)) npc.mode = "off";
-      for (const item of list) {
-        const npc = staffNpcs[item.id];
+      // 同一位員工一直用同一個模型：排名或班別變動時，不會在眼前換一張臉
+      const shown = list.filter((i) => i.id < STAFF_POOL), byKey = new Map(staffNpcs.map((n) => [n.key, n]));
+      const pairs = shown.map((item) => ({ item, npc: item.key ? byKey.get(item.key) : staffNpcs[item.id], fresh: false }));
+      const taken = new Set(pairs.map((p) => p.npc)), free = staffNpcs.filter((n) => !taken.has(n));
+      for (const p of pairs) if (!p.npc) {
+        const look = staffAppearance(p.item.name ?? ""), at = Math.max(0, free.findIndex((n) => n.female === look.female));
+        const npc = free.splice(at, 1)[0];
+        if (!npc) continue;
+        npc.key = p.item.key ?? ""; npc.female = look.female; npc.mode = "off"; npc.path = [];
+        npc.person.group.visible = false;
+        npc.person.uniform?.setLook(staffLook(look), look.seed);
+        p.npc = npc; p.fresh = true;
+      }
+      for (const npc of free) npc.mode = "off";
+      for (const { item, npc, fresh } of pairs) {
         if (!npc) continue;
         const roleChanged = npc.role !== (item.role ?? npc.role);
         const changed = npc.mode !== item.mode || npc.zone !== item.zone || roleChanged;
@@ -7421,7 +7431,7 @@ export function createScene(canvas: HTMLCanvasElement, cb: SceneCallbacks): Scen
         if (changed && item.mode !== "off") {
           const spot = staffSpot(npc);
           const pos = npc.person.group.position;
-          if (Math.hypot(pos.x - spot.x, pos.z - spot.y) > 55 || !npc.person.group.visible) {
+          if (Math.hypot(pos.x - spot.x, pos.z - spot.y) > 55 || fresh || !npc.person.group.visible) {
             pos.set(spot.x, 0, spot.y);
           }
           setStaffTarget(npc, spot);

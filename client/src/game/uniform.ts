@@ -192,6 +192,13 @@ function baseGeometry(m: Loaded, lod: number): THREE.BufferGeometry {
   return m.base[lod] ??= toGeometry(unpack(m.bytes, m.data.min, m.data.max, off, n, ni));
 }
 const FACE_COUNT = 6, STYLE_COUNT = 6;
+/** 場上的店員網格；換分店久了會累積很多張臉，沒人用的就清掉 */
+const live = new Set<THREE.SkinnedMesh>(), KEEP = 260;
+function sweep(m: Loaded): void {
+  if (m.geo.size < KEEP) return;
+  const used = new Set([...live].map((s) => s.geometry.userData.group as string | undefined));
+  for (const [k, g] of m.geo) if (g.userData.group && !used.has(g.userData.group as string)) { g.dispose(); m.geo.delete(k); }
+}
 /** 臉＋頭皮＋頭髮合成一個網格，每人只多一次繪製 */
 function headBase(m: Loaded, lod: number, face: number, style: number, hat: boolean): THREE.BufferGeometry {
   const key = `head|${lod}|${face}|${style}|${hat ? 1 : 0}`, hit = m.geo.get(key);
@@ -208,8 +215,8 @@ function headBase(m: Loaded, lod: number, face: number, style: number, hat: bool
   if (tie.length) list.push(part(tie));
   if (!lod && !h.covered.includes(style)) list.push(part(h.ring));   // 頭髮蓋住耳朵的款式不畫耳環
   const g = toGeometry(merge([...list, hair]));
-  g.userData.hidden = hair.hidden; g.userData.shared = true;
-  m.geo.set(key, g);
+  g.userData.hidden = hair.hidden; g.userData.shared = true; g.userData.group = key;
+  sweep(m); m.geo.set(key, g);
   return g;
 }
 /** 同一個模型換膚色、髮色、識別證顏色；只有顏色屬性不同，其餘共用 */
@@ -225,7 +232,7 @@ function tinted(m: Loaded, sex: Sex, key: string, base: THREE.BufferGeometry, lo
   g = new THREE.BufferGeometry();
   for (const k of ["position", "normal", "uv", "skinIndex", "skinWeight"]) g.setAttribute(k, base.getAttribute(k));
   g.setAttribute("color", new THREE.BufferAttribute(col, 3));
-  g.setIndex(base.index); g.boundingSphere = base.boundingSphere; g.userData.shared = true;
+  g.setIndex(base.index); g.boundingSphere = base.boundingSphere; g.userData.shared = true; g.userData.group = base.userData.group;
   // 頭頂的髮束排在索引最後，戴帽子時不畫，頭髮就不會穿出帽子
   if (hat) g.setDrawRange(0, base.index!.count - ((base.userData.hidden as number | undefined) ?? 0));
   m.geo.set(key, g);
@@ -240,20 +247,22 @@ export interface UniformPerson {
   /** 走路時膝蓋與手肘跟著彎，站著時有輕微呼吸起伏 */
   flex: (moving: boolean, dt: number) => void;
   setDetail: (distance: number) => void;
+  /** 換成另一位員工的外觀（可換男女），動作與骨架沿用 */
+  setLook: (look: StaffLook, seed: number) => void;
 }
 const HIDDEN = new THREE.BufferGeometry(); HIDDEN.userData.shared = true;
 export function makeUniformPerson(look: StaffLook, seed: number, hats: (role: string, fit: number[]) => THREE.Object3D | null): UniformPerson {
-  const sex: Sex = look.female ? "female" : "male";
+  let sex: Sex = look.female ? "female" : "male";
   const group = new THREE.Group(), body = new THREE.Group();
   group.add(body);
   const bones = Object.fromEntries(BONES.map((b) => [b, new THREE.Bone()])) as Record<BoneName, THREE.Bone>;
   for (const b of BONES) { const p = PARENT[b]; if (p) bones[p].add(bones[b]); else body.add(bones[b]); }
   // 遊戲其他程式會轉動 legL 等物件的父節點，所以在骨頭底下放一個空網格當作把手
   const handle = (b: BoneName) => { const h = new THREE.Mesh(HIDDEN); h.visible = false; bones[b].add(h); return h; };
-  const size = SCALE * (0.975 + (seed % 5) * 0.0125);
-  group.scale.setScalar(size);
+  const resize = () => group.scale.setScalar(SCALE * (0.975 + (seed % 5) * 0.0125));
+  resize();
   const pick = (v: number | undefined, n: number, auto: number) => (((v ?? auto) % n) + n) % n;
-  const face = pick(look.face, FACE_COUNT, seed), style = pick(look.style, STYLE_COUNT, seed * 5 + Math.floor(seed / 6));
+  const faceOf = () => pick(look.face, FACE_COUNT, seed), styleOf = () => pick(look.style, STYLE_COUNT, seed * 5 + Math.floor(seed / 6));
   let role: string | null = null, meshes: THREE.SkinnedMesh[] = [], hat: THREE.Object3D | null = null, detail = 0;
   const hatCache = new Map<string, THREE.Object3D | null>();
   const refresh = () => {
@@ -266,7 +275,7 @@ export function makeUniformPerson(look: StaffLook, seed: number, hats: (role: st
         const lod = i % 2, s = new THREE.SkinnedMesh(HIDDEN, i < 2 ? m.material : m.headMaterial);
         s.bind(skeleton, new THREE.Matrix4()); s.castShadow = true; s.visible = lod === detail;
         s.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 0.9, 0), 1.5); // 固定範圍，省下每人逐點計算
-        body.add(s); return s;
+        body.add(s); live.add(s); return s;
       });
     }
     if (hat) hat.visible = false;
@@ -275,7 +284,7 @@ export function makeUniformPerson(look: StaffLook, seed: number, hats: (role: st
     hat = hatCache.get(k) ?? null;
     if (hat) hat.visible = true;
     const covers = Boolean(hat && hat.userData.covers);
-    const tier = badgeTierOf(role);
+    const tier = badgeTierOf(role), face = faceOf(), style = styleOf();
     meshes.forEach((s, i) => {
       const lod = i % 2;
       if (lod !== detail) return;
@@ -289,6 +298,16 @@ export function makeUniformPerson(look: StaffLook, seed: number, hats: (role: st
   return {
     group, body, legL: handle("thighR"), legR: handle("thighL"), armL: handle("armR"), armR: handle("armL"), walkPhase: Math.random() * 6,
     setUniformRole(next) { role = next; refresh(); },
+    setLook(next, nextSeed) {
+      const to: Sex = next.female ? "female" : "male";
+      look = next; seed = nextSeed; time = nextSeed; resize();
+      if (to !== sex) {   // 男女的骨架位置與頭圍不同：網格與帽子重做
+        for (const s of meshes) { body.remove(s); live.delete(s); s.skeleton.dispose(); }
+        for (const h of hatCache.values()) if (h) bones.head.remove(h);
+        meshes = []; hat = null; hatCache.clear(); sex = to;
+      }
+      refresh();
+    },
     setDetail(distance) {
       const next = distance > 17 ? 1 : 0;
       if (next === detail) return;
