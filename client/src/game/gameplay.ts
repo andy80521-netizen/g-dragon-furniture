@@ -492,3 +492,7 @@ export function staffAppearance(name: string): StaffAppearance {
   const female = FEMALE_NAMES.has(first) || (!MALE_NAMES.has(first) && coin);
   return { female, face: roll(6), style: roll(6), hair: roll(6), skin: roll(4), seed: roll(1000) };
 }
+/** 總部每個部門只顯示一位代表：第 1、3、5、7 個部門優先男生，其餘優先女生；沒有合適的人就用原本那位 */
+export function hqRepresentative<T extends { name: string }>(index: number, present: T[], fallback: T): T {
+  return present.find((x) => staffAppearance(x.name).female === (index % 2 === 1)) ?? fallback;
+}

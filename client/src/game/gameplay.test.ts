@@ -3,9 +3,9 @@ import {
   bestBranchPrice, branchPriceFactor, checkoutFactor, clearLimits, limitLeft, restockTarget, useLimit, effectiveGrowth, emptyToday, findBottleneck,
   loadDayProgress, openCostMultiplier, panelLock, priceTraffic, PRICE_TICKET,
   branchDailyUnits, branchStockFactor, drainStock, loadStaffMode, saveStaffMode, LISTING, ISSUE_SHARES, issuePriceFactor, logisticsPlan, priceReversion, shareAnchor, companyCostScale, mediaCost, questReward, questTarget, renovationCost, starNeeds, branchStars, stockFactor,
-  promoLift, rescueOptions, rollChallenge, saveDayProgress, seasonOf, staffAppearance,
+  promoLift, rescueOptions, rollChallenge, saveDayProgress, seasonOf, staffAppearance, hqRepresentative,
 } from "./gameplay";
-import { makeBranchStaff, makeHqStaff, planBranchStaffing, STAFF_NAMES } from "./data";
+import { HQ_DEPARTMENTS, makeBranchStaff, makeHqStaff, planBranchStaffing, STAFF_NAMES } from "./data";
 
 beforeEach(() => {
   const m = new Map<string, string>();
@@ -158,4 +158,16 @@ test("店員外觀跟著名字：同名永遠一樣、男女符合名字、各�
     const group = looks.filter((a) => a.female === female);
     for (let v = 0; v < 6; v += 1) expect(group.filter((a) => a[k] === v).length / group.length).toBeGreaterThan(0.06);
   }
+});
+
+test("總部八個部門代表男女各半，沒有合適的人就用原本那位", () => {
+  const hq = makeHqStaff(0), reps = HQ_DEPARTMENTS.map((d, i) => {
+    const members = hq.filter((x) => x.dept === d.name);
+    return hqRepresentative(i, members, members[0]!);
+  });
+  expect(reps.map((x) => x.dept)).toEqual(HQ_DEPARTMENTS.map((d) => d.name));
+  expect(reps.filter((x) => staffAppearance(x.name).female).length).toBe(4);
+  const alex = { name: "Alex" };
+  expect(hqRepresentative(1, [alex], alex)).toBe(alex);
+  expect(hqRepresentative(0, [], alex)).toBe(alex);
 });

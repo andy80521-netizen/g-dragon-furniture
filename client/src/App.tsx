@@ -46,7 +46,7 @@ import {
   NIGHT_RESTOCK, branchDailyUnits, branchStockFactor, drainStock, loadStaffMode, saveStaffMode, STAFF_MODE_TEXT, LOGISTICS_LABEL, LOGISTICS_LOW_STOCK, logisticsPlan, issuePriceFactor, priceReversion, type LogisticsMode, questReward, questTarget, renovationCost, RESCUE, starNeeds, stockFactor,
   loadChallenge, loadDayProgress, localPromoCost,
   openCostMultiplier, panelLock, priceTraffic, promoLift, promoStaffFit, repeatFactor, rescueOptions,
-  rollChallenge, saveChallenge, saveDayProgress, seasonDemand, seasonOf,
+  hqRepresentative, rollChallenge, saveChallenge, saveDayProgress, seasonDemand, seasonOf,
   type BottleneckId, type BranchStars, type ChallengeState, type DayStamp, type RescueOption, type TodayStats,
 } from "./game/gameplay";
 import {
@@ -2111,7 +2111,14 @@ export function App() {
       if (representatives.length >= 36) break;
       if (!representatives.includes(s)) representatives.push(s);
     }
-    return [...representatives, ...others].map((s, slot) => {
+    // 總部代表有男有女。只換畫面上站的人，值班人數與各項計算仍用 localStaff
+    const hqPresent = gameRef.current.staff.filter((s) =>
+      s.branchId === "taipei-hq" && shiftOnDuty(s.shift, hour) && !restingRef.current.has(s.id));
+    const shown = others.map((s) => {
+      const dept = s.branchId === "taipei-hq" ? HQ_DEPARTMENTS.findIndex((d) => d.name === s.dept) : -1;
+      return dept < 0 || !shiftOnDuty(s.shift, hour) ? s : hqRepresentative(dept, hqPresent.filter((x) => x.dept === s.dept), s);
+    });
+    return [...representatives, ...shown].map((s, slot) => {
       const who = { key: `${s.id}|${s.name}`, name: s.name };   // 外觀與位置跟著員工本人
       if (!shiftOnDuty(s.shift, hour)) return { id: slot, zone: s.zone, mode: "off" as StaffMode, role: s.role, ...who };
       if (restingRef.current.has(s.id)) return { id: slot, zone: s.zone, mode: "rest" as StaffMode, role: s.role, ...who };
