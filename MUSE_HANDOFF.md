@@ -2,10 +2,10 @@
 
 ## 任務 008：店員真人比例模型、新制服與髮型臉型混搭
 
-- 狀態：部分通過（Hu 這邊本地合成驗證完成，待 Hu 決定是否合併/上線；正式 SDK 建置、手機實機畫面與流暢度未驗證）
+- 狀態：待測試版建置（程式面已於 `72b9ac7` 驗證通過；待正式 SDK 建置，並由 Hu 用手機看畫面後決定是否合併）
 - 日期：2026-12-25
 - 分支：`hu/staff-uniform`（從 `main` 開出，已含任務 005～007）
-- Commit：`72b9ac7be5a7b41cb41a7fa40001109be8f99aa5`（取代舊的 `5ba2287`、`8b3211a`；Hu 決定驗證通過後才合併）
+- Commit：`483c42eebe7fcde1c9d2b6f58ba2084a165e0de9`（取代 `72b9ac7` 與更早的版本；Hu 決定驗證通過後才合併）
 - PR：https://github.com/andy80521-netizen/g-dragon-furniture/pull/5
 
 ### 最高規則
@@ -17,6 +17,14 @@
 2. 男女各 6 款髮型、6 種髮色、6 種臉型，由員工名字算出，跟著員工本人固定；名字是男生就用男生模型、女生就用女生模型。不寫入存檔。
 3. 新增 `uniform.ts`、`staffHats.ts`、`staffModels/`（兩個模型資料檔，各約 2.2 MB，合計壓縮後約 3 MB，進店後才載入）。
 
+### 這次要做（2026-12-25）
+和 `72b9ac7` 相比只多一項：總部八個部門代表改為四男四女，值班人數與計算不變。前一次驗證過的項目不用重做。
+1. 在測試 Space 用正式 SDK 建置上面的 commit，只用測試資料，不碰正式版與真實存檔。
+2. 跑 31 項規則測試與型別檢查，回報建置是否成功、程式包大小。
+3. 把測試版連結直接給 Hu，不要寫進這份公開文件。Hu 會用手機檢查近看畫面、帽子與流暢度。
+
+Claude 這邊已用測試資料實際看過台北總部與工廠：13 位店員都是新制服，沒有錯誤訊息。
+
 ### 請驗證
 1. 正式 SDK 建置、型別檢查、30 項規則測試；回報程式包大小與開啟時間。
 2. 手機進店：店員有出現、走路時膝蓋與手肘會彎；近看臉、頭髮與制服沒有破圖，脖子沒有分界線。
@@ -27,6 +35,10 @@
 7. 主控台沒有錯誤。若店員是舊的圍裙造型，代表新模型載入失敗，請附主控台訊息。
 
 ### 驗證結果
+（測試版建置結果待填）
+
+以下是 `72b9ac7` 的結果：
+
 Muse 於 2026-12-25 在 Hu 這邊本地驗證，鎖定指定 commit 72b9ac7（`hu/staff-uniform`，PR #5，未合併）。與任務 007 commit 8dfc2ba 相比只改 client 外觀相關檔案（App.tsx、gameplay.ts/test、scene.ts、uniform.ts、staffHats.ts、staffModels/）與 tools/models 產生工具及文件；server、drizzle、存檔欄位未改。全程未動 Sunny/Hu 真實存檔、未執行 seedHuTestSave／restoreReportedProgress／resetGame、未合併 PR、未覆蓋正式版、未上線、未傳訊息給 Sunny；測試用合成資料與程式碼層級檢查。
 
 1. 型別/測試/建置/程式包：部分通過。30 項規則測試 30 pass/0 fail（398 expect，含新測試「店員外觀跟著名字：同名永遠一樣、男女符合名字、各款都用得到」）；client/server tsc（dev stub 型別）exit 0；build:server 成功（189 modules，actions.js 186.26 KB，與任務 007 相同）；等效 client 打包（splitting）成功：主包 main.js 2.0 MB（gzip 約 0.59 MB，與任務 007 相當），模型為動態載入的獨立 chunk，male 2.1 MB（gzip 約 1.47 MB）、female 2.2 MB（gzip 約 1.55 MB），合計 gzip 約 3.0 MB，進店建立場景時才 import，不拖慢開始畫面；本地 import 兩模型資料約 19 ms（桌面，未含貼圖解碼與網格建立）。正式 `@hatch/space-sdk` 建置仍未驗證（本地只有 dev stub），需 Muse Space 正式環境；手機開啟時間未實測。
