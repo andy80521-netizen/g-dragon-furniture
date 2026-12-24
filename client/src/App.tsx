@@ -50,6 +50,9 @@ import {
   type BottleneckId, type BranchStars, type ChallengeState, type DayStamp, type RescueOption, type TodayStats,
 } from "./game/gameplay";
 import {
+  LEAVE_PENDING_MAX, canGrantLeave, endLeaveIfDue, offKind, OFF_LABEL, offSummary, setPost, startLeave, suspendToday, trimPlan,
+} from "./game/staffLeave";
+import {
   gameAudio, audioProfileOf, loadAudioSettings, type AudioSettings,
 } from "./game/audio";
 
@@ -974,14 +977,15 @@ const nextStaffId = (staff: Staff[]) =>
   staff.reduce((max, s) => Math.max(max, Number.isFinite(s.id) ? s.id : -1), -1) + 1;
 
 const SHIFT_LABEL: Record<Shift, string> = {
-  morning: "早班 9-15", evening: "晚班 15-21", off: "休假",
+  morning: "早班 9-15", evening: "晚班 15-21", off: "備用（未排班）",
   office: "總部固定班 9-18", serviceLate: "客服晚段 12-21",
 };
 // 總部員工的班別標籤依部門區分：客服部 office 是早段 9-18、
 // serviceLate 是晚段 12-21，兩段交疊覆蓋 9-21；其餘部門固定 9-18。
-function staffShiftLabel(st: Staff): string {
+function staffShiftLabel(st: Staff, day: number): string {
+  const off = offKind(st, day);
+  if (off) return OFF_LABEL[off];
   if (st.branchId === "taipei-hq") {
-    if (st.shift === "off") return "休假";
     if (st.dept === "客服部")
       return st.shift === "serviceLate" ? "客服晚段 12-21（輪班）" : "客服早段 9-18（輪班）";
     return "固定班 9-18";
@@ -2745,8 +2749,10 @@ export function App() {
   };
   // Grant one reward-leave day and put it into the rotation. Returns the
   // scheduled day (the day they will actually rest).
-  const scheduleRewardLeave = (st: Staff): number => {
+  // 待休已滿 LEAVE_PENDING_MAX 天就不再增加，回傳 null。
+  const scheduleRewardLeave = (st: Staff): number | null => {
     const g = gameRef.current;
+    if (!canGrantLeave(st)) return null;
     st.leaveBalance = (st.leaveBalance ?? 0) + 1;
     st.leavePendingDays = (st.leavePendingDays ?? 0) + 1;
     st.mood = Math.min(100, st.mood + 10);
@@ -2775,21 +2781,13 @@ export function App() {
     const returned: string[] = [];
     const restingToday: string[] = [];
     for (const st of g.staff) {
-      if (st.shift === "off" && st.leaveReturnShift && (st.restUntilDay ?? 0) < g.day) {
-        st.shift = st.leaveReturnShift;
-        st.leaveReturnShift = undefined;
-        returned.push(st.name);
-      }
+      if (endLeaveIfDue(st, g.day)) returned.push(st.name);
     }
     for (const st of g.staff) {
       if ((st.leavePendingDays ?? 0) <= 0) continue;
       if ((st.leaveScheduledDay ?? 0) > g.day) continue;
-      if (st.shift !== "off") st.leaveReturnShift = st.shift;
-      else if (!st.leaveReturnShift) {
-        st.leaveReturnShift = st.branchId === "taipei-hq" ? "office" : "morning";
-      }
-      st.shift = "off";
-      st.restUntilDay = g.day;
+      if ((st.restUntilDay ?? 0) >= g.day) continue; // 正在休別的假，輪到隔天再排
+      startLeave(st, g.day); // 原本是備用的人，休完仍回備用，不會變成早班
       st.energy = 100;
       st.mood = Math.min(100, st.mood + 14);
       st.leavePendingDays = Math.max(0, (st.leavePendingDays ?? 0) - 1);
@@ -3392,16 +3390,10 @@ export function App() {
     onAssignShift: (id: number, shift: "morning" | "evening" | "off") => {
       const g2 = gameRef.current;
       const st = staffById(id); if (!st) return;
-      st.shift = st.branchId === "taipei-hq"
-        ? (shift === "off" ? "off" : hqInstitutionalShift(g2, st))
-        : shift;
-      if (shift !== "off") {
-        st.restUntilDay = undefined;
-        if (st.leaveScheduledDay === g2.day) st.leaveScheduledDay = undefined;
-      }
+      setPost(st, st.branchId === "taipei-hq" && shift !== "off" ? hqInstitutionalShift(g2, st) : shift, g2.day);
       endRest(id);
       sceneRef.current?.setStaff(staffModes());
-      toast(`${st.name} 已排班：${staffShiftLabel(st)}，回崗位值班。`);
+      toast(`${st.name} 已排班：${staffShiftLabel(st, g2.day)}，回崗位值班。`);
       saveSoon(); bump();
     },
     // 考勤控管多選：一鍵解除職務並開除勾選員工，嚴格控管人事支出。
@@ -3440,7 +3432,8 @@ export function App() {
       // 輪流排休：排進輪排表（每店每天最多 2 人、總部每部門 1 人，
       // 從明天起依序），不是馬上全部休假。
       const day = scheduleRewardLeave(st);
-      toast(`獎勵 ${st.name} 休假 1 天，已排入輪流排休：第 ${day} 天輪休（待休 ${st.leavePendingDays} 天），當天好好休息，隔天自動回原班別。`);
+      if (day === null) { toast(`${st.name} 已有 ${st.leavePendingDays} 天待休（最多累積 ${LEAVE_PENDING_MAX} 天），先休完再獎勵。`); return; }
+      toast(`獎勵 ${st.name} 休假 1 天，已排入輪流排休：第 ${day} 天輪休（待休 ${st.leavePendingDays} 天），當天好好休息，隔天自動回原本的班別或備用。`);
       saveSoon(); bump();
     },
     onTraining: (id: number) => {
@@ -3522,13 +3515,12 @@ export function App() {
         st.mood = Math.min(100, st.mood + 12);
         toast(`批准 ${st.name} 調薪：日薪 +${fmt(req.amount)}，現在 ${fmt(st.wage)}（每週結算）。員工非常感謝！`);
       } else if (req.type === "leave") {
-        st.leaveBalance = Math.max(0, (st.leaveBalance ?? 0) + req.amount - 1);
-        st.shift = "off";
-        st.restUntilDay = g2.day + Math.max(0, req.amount - 1);
+        startLeave(st, g2.day + Math.max(0, req.amount - 1));
+        endRest(st.id);
         st.energy = 100;
         st.mood = Math.min(100, st.mood + 14);
         sceneRef.current?.setStaff(staffModes());
-        toast(`批准 ${st.name} 休假 ${req.amount} 天，今天起排休，體力與心情恢復。`);
+        toast(`批准 ${st.name} 休假 ${req.amount} 天，今天起休到第 ${st.restUntilDay} 天，之後自動${st.leaveReturnShift === "off" ? "回到備用" : "回原班別"}。`);
       } else if (req.type === "transfer" && req.branchId) {
         const city = BRANCHES.find((b) => b.id === req.branchId)?.city ?? req.branchId;
         st.branchId = req.branchId;
@@ -3585,7 +3577,8 @@ export function App() {
       const leaveEntries: { st: Staff; day: number }[] = [];
       for (const st of top) {
         st.bonusTotal = (st.bonusTotal ?? 0) + TOP_PERFORMER_BONUS;
-        leaveEntries.push({ st, day: scheduleRewardLeave(st) });
+        const day = scheduleRewardLeave(st);
+        if (day !== null) leaveEntries.push({ st, day });
         st.mood = Math.min(100, st.mood + 14);
         st.energy = Math.min(100, st.energy + 8);
         if (g2.company.stage !== "private" && g2.company.employeeSharePool >= 50) {
@@ -3594,7 +3587,7 @@ export function App() {
           sharesGiven += 1;
         }
       }
-      toast(`一鍵獎勵績效高於 90 分的 ${top.length} 位員工（${top.slice(0, 5).map((st) => st.name).join("、")}${top.length > 5 ? `等 ${top.length} 人` : ""}）：每人獎金 ${fmt(TOP_PERFORMER_BONUS)}＋獎勵休假 1 天${sharesGiven ? "＋股份 50 股" : ""}，共 ${fmt(total)}！休假輪流排休（每店每天最多 2 人、總部每部門 1 人，不會一次全部休）：${leaveScheduleSummary(leaveEntries)}。`);
+      toast(`一鍵獎勵績效高於 90 分的 ${top.length} 位員工（${top.slice(0, 5).map((st) => st.name).join("、")}${top.length > 5 ? `等 ${top.length} 人` : ""}）：每人獎金 ${fmt(TOP_PERFORMER_BONUS)}${leaveEntries.length ? `＋獎勵休假 1 天（${leaveEntries.length} 人，待休滿 ${LEAVE_PENDING_MAX} 天的不再增加）` : ""}${sharesGiven ? "＋股份 50 股" : ""}，共 ${fmt(total)}！${leaveEntries.length ? `休假輪流排休：${leaveScheduleSummary(leaveEntries)}。` : ""}`);
       beep(1319, 0.16, "triangle", 0.05);
       saveSoon(); bump();
     },
@@ -3612,12 +3605,12 @@ export function App() {
         st.performance = Math.max(0, (st.performance ?? staffPerformance(st)) - 5);
         toast(`對 ${st.name} 書面警告（累計警告 ${st.warnings} 次）：正式記錄在案，再犯可能停職或開除。`);
       } else {
-        st.shift = "off";
+        suspendToday(st, g2.day);
         st.mood = Math.max(10, st.mood - 12);
         st.energy = 100;
         endRest(id);
         sceneRef.current?.setStaff(staffModes());
-        toast(`讓 ${st.name} 停職一天反省（累計警告 ${st.warnings} 次），今天排休不支薪，記得安排其他人補位。`);
+        toast(`讓 ${st.name} 停職一天反省（累計警告 ${st.warnings} 次），今天不支薪，明天自動${st.leaveReturnShift === "off" ? "回到備用" : "回原班別"}，記得安排其他人補位。`);
       }
       beep(240, 0.16, "sawtooth", 0.04);
       saveSoon(); bump();
@@ -3637,7 +3630,7 @@ export function App() {
           st.mood = Math.max(10, st.mood - 9);
           st.performance = Math.max(0, (st.performance ?? staffPerformance(st)) - 5);
         } else {
-          st.shift = "off";
+          suspendToday(st, g2.day);
           st.mood = Math.max(10, st.mood - 12);
           st.energy = 100;
           endRest(st.id);
@@ -3684,8 +3677,13 @@ export function App() {
       const targets = ids.map((id) => staffById(id)).filter((st): st is Staff => Boolean(st));
       if (!targets.length) return;
       // 輪流排休：依分店／部門每日名額從明天起依序排，不一次全部休。
-      const entries = targets.map((st) => ({ st, day: scheduleRewardLeave(st) }));
-      toast(`批次獎勵休假完成：勾選的 ${targets.length} 位績效高於 90 分員工每人獎勵休假 1 天，已輪流排休（每店每天最多 2 人、總部每部門 1 人、同職位每天最多 1 人）：${leaveScheduleSummary(entries)}。休假當天自動排休，隔天回原班別。`);
+      const entries: { st: Staff; day: number }[] = [];
+      for (const st of targets) {
+        const day = scheduleRewardLeave(st);
+        if (day !== null) entries.push({ st, day });
+      }
+      if (!entries.length) { toast(`勾選的員工都已有 ${LEAVE_PENDING_MAX} 天以上待休，先休完再獎勵。`); return; }
+      toast(`批次獎勵休假完成：勾選的 ${entries.length} 位績效高於 90 分員工每人獎勵休假 1 天${entries.length < targets.length ? `（另 ${targets.length - entries.length} 人待休已滿 ${LEAVE_PENDING_MAX} 天，不再增加）` : ""}，已輪流排休（每店每天最多 2 人、總部每部門 1 人、同職位每天最多 1 人）：${leaveScheduleSummary(entries)}。休假當天自動排休，隔天回原本的班別或備用。`);
       saveSoon(); bump();
     },
   };
@@ -3850,7 +3848,7 @@ export function App() {
     sceneRef.current?.setStaff(staffModes());
     setCandidates(null);
     setAsked({});
-    toast(`面試錄取：${hire.name} 加入${staffBranchId === "taipei-factory" ? "獨立製造廠" : staffBranchId === "taipei-hq" ? `總部${hqDept?.name ?? ""}` : `${BRANCHES.find((b) => b.id === staffBranchId)?.city ?? ""}店`}${ROLES.find((r) => r.id === interviewRole)?.name}（${staffShiftLabel(hire)}，適合度 ${fit}），共 ${rosterCount + 1} 人、全公司共 ${g.staff.length} 位員工！`);
+    toast(`面試錄取：${hire.name} 加入${staffBranchId === "taipei-factory" ? "獨立製造廠" : staffBranchId === "taipei-hq" ? `總部${hqDept?.name ?? ""}` : `${BRANCHES.find((b) => b.id === staffBranchId)?.city ?? ""}店`}${ROLES.find((r) => r.id === interviewRole)?.name}（${staffShiftLabel(hire, g.day)}，適合度 ${fit}），共 ${rosterCount + 1} 人、全公司共 ${g.staff.length} 位員工！`);
     beep(784, 0.15, "triangle", 0.06);
     saveSoon(); bump();
   };
@@ -4340,7 +4338,7 @@ export function App() {
   };
   // 重新編排單店人事：名冊不足建議編制就招募補齊（人數無限制，
   // 依需求職位補人）；再挑績效佳且覆蓋關鍵崗位的人值早／晚班，
-  // 其餘改休假輪休（不裁員、不計薪），薪資成本立即下降。
+  // 其餘改為備用（不裁員、不計薪），薪資成本立即下降。
   const adjustStaffToRecommended = (id: string, quiet = false): boolean => {
     const g = gameRef.current;
     const b = BRANCHES.find((v) => v.id === id);
@@ -4423,8 +4421,9 @@ export function App() {
     for (const st of roster) {
       const next: Shift = morningIds.has(st.id) ? "morning"
         : eveningIds.has(st.id) ? "evening" : "off";
+      if (next === "off" && st.leaveReturnShift) st.leaveReturnShift = "off"; // 班已由別人補上，休完留在備用
       if (st.shift !== next) {
-        st.shift = next;
+        setPost(st, next, g.day);
         endRest(st.id);
         changed = true;
       }
@@ -4479,7 +4478,7 @@ export function App() {
         eligible.push(...fresh);
       }
       eligible.slice(0, 2).forEach((st, i) => {
-        st.shift = i === 0 ? "morning" : "evening";
+        setPost(st, i === 0 ? "morning" : "evening", g.day);
         endRest(st.id);
       });
     } else {
@@ -4493,7 +4492,7 @@ export function App() {
           Number(soleRole(a)) - Number(soleRole(c))
           || Number(a.role === "manager") - Number(c.role === "manager")
           || (a.performance ?? 70) - (c.performance ?? 70))[0];
-        if (cand) { cand.shift = "off"; endRest(cand.id); reduced += 1; }
+        if (cand) { setPost(cand, "off", g.day); endRest(cand.id); reduced += 1; }
       }
       if (!reduced) {
         toast(`${b.city}店每班已是最精簡 6 人（守關鍵崗位），不能再縮減。`);
@@ -4509,7 +4508,7 @@ export function App() {
       staff: afterOnDuty + Math.max(3, Math.round(Math.max(morning, evening) * 0.35)),
     });
     sceneRef.current?.setStaff(staffModes());
-    toast(`${b.city}店${deltaPerShift > 0 ? "增加" : "縮減"}值班：${beforeOnDuty} → ${afterOnDuty} 人（早 ${morning}・晚 ${evening}）${hired ? `・招募 ${hired} 人` : deltaPerShift < 0 ? "・改輪休不裁員" : ""}・薪資 ${fmt(beforeWages)} → ${fmt(branchWages(id))}/日・淨利推估 ${fmt(branchNetIncome(id))}/日。`);
+    toast(`${b.city}店${deltaPerShift > 0 ? "增加" : "縮減"}值班：${beforeOnDuty} → ${afterOnDuty} 人（早 ${morning}・晚 ${evening}）${hired ? `・招募 ${hired} 人` : deltaPerShift < 0 ? "・改為備用不裁員" : ""}・薪資 ${fmt(beforeWages)} → ${fmt(branchWages(id))}/日・淨利推估 ${fmt(branchNetIncome(id))}/日。`);
     gameAudio.sfx("success");
     saveSoon(); bump();
   };
@@ -4558,6 +4557,33 @@ export function App() {
   const missingFor = (id: string): number => {
     const plan = staffingPlanOf(id);
     return Math.max(0, plan.recommendedRoster - plan.rosterCount);
+  };
+  // 精簡備用人力：先顯示人數與資遣費，確認後才執行；資金不足時只處理付得起的人數。
+  const trimSpareOf = (id: string) => trimPlan(branchRoster(id), branchSetting(id).staff, gameRef.current.day);
+  const askTrimSpare = (id: string): void => {
+    const g = gameRef.current;
+    const full = trimSpareOf(id);
+    const plan = trimPlan(branchRoster(id), branchSetting(id).staff, g.day, Math.max(0, g.money));
+    if (!full.remove.length) { toast(`${cityOf(id)}店目前沒有多餘的備用人力。`); return; }
+    if (!plan.remove.length) { toast(`資金不足以支付資遣費，${cityOf(id)}店暫時不能精簡。`); return; }
+    const ids = new Set(plan.remove.map((st) => st.id));
+    const leaveDays = plan.remove.reduce((a, st) => a + (st.leavePendingDays ?? 0), 0);
+    setConfirmAction({
+      title: `${cityOf(id)}店精簡 ${ids.size} 位備用員工`,
+      body: `資遣費 ${fmt(plan.severance)}（每人 7 天薪資）。${ids.size < full.remove.length ? `資金只夠精簡 ${ids.size} 人，全部共 ${full.remove.length} 人。` : ""}績效較低的先離開，${leaveDays ? `他們的 ${leaveDays} 天待休一併取消，` : ""}該店其他員工心情 -4。備用員工本來就不支薪，精簡後無法復原。`,
+      onYes: () => {
+        const g2 = gameRef.current;
+        g2.money -= plan.severance;
+        g2.staff = g2.staff.filter((st) => !ids.has(st.id));
+        g2.requests = g2.requests.filter((r) => !ids.has(r.staffId));
+        for (const st of branchRoster(id)) st.mood = Math.max(10, st.mood - 4);
+        for (const x of ids) endRest(x);
+        setSelectedStaffId(null);
+        sceneRef.current?.setStaff(staffModes());
+        toast(`${cityOf(id)}店已精簡 ${ids.size} 位備用員工，支付資遣費 ${fmt(plan.severance)}。`);
+        saveSoon(); bump();
+      },
+    });
   };
   const cityOf = (id: string): string => BRANCHES.find((b) => b.id === id)?.city ?? id;
   const askAdjustStaff = (id: string): void =>
@@ -5249,7 +5275,7 @@ export function App() {
             ?? roster.find((st) => st.role === gap.role && st.shift !== gap.shift
               && roster.filter((x) => x.role === gap.role && x.shift === st.shift).length >= 2);
           if (candidate) {
-            candidate.shift = gap.shift;
+            setPost(candidate, gap.shift, g.day);
             endRest(candidate.id);
             reassigned += 1;
             changed = true;
@@ -6601,14 +6627,12 @@ export function App() {
                     const st = g.staff.find((x) => x.id === id)!;
                     // 總部無晚班：總部員工只能依混搭制度排班（9-18，
                     // 客服 9-21 輪班）或休假，不能排分店早／晚班。
-                    st.shift = st.branchId === "taipei-hq"
-                      ? (shift === "off" ? "off" : hqInstitutionalShift(g, st))
-                      : shift;
+                    setPost(st, st.branchId === "taipei-hq" && shift !== "off" ? hqInstitutionalShift(g, st) : shift, g.day);
                     endRest(id);
                     sceneRef.current?.setStaff(staffModes());
                     toast(st.branchId === "taipei-hq" && shift !== "off"
-                      ? `${st.name} 依總部制度排班：${staffShiftLabel(st)}（總部無晚班）`
-                      : `${st.name} 排班改為${staffShiftLabel(st)}`);
+                      ? `${st.name} 依總部制度排班：${staffShiftLabel(st, g.day)}（總部無晚班）`
+                      : `${st.name} 排班改為${staffShiftLabel(st, g.day)}`);
                     saveSoon(); bump();
                   }}
                   onBulkShift={(ids, shift) => {
@@ -6618,9 +6642,9 @@ export function App() {
                       if (!st) continue;
                       if (st.branchId === "taipei-hq") {
                         hqCount += 1;
-                        st.shift = shift === "off" ? "off" : hqInstitutionalShift(g, st);
+                        setPost(st, shift === "off" ? "off" : hqInstitutionalShift(g, st), g.day);
                       } else {
-                        st.shift = shift;
+                        setPost(st, shift, g.day);
                       }
                       endRest(id);
                     }
@@ -6687,6 +6711,7 @@ export function App() {
                       weeklyNetDelta: plans.reduce((a, x) => a + x.weeklyNetDelta, 0),
                     };
                   })()}
+                  spareTrim={g.branches.map((id) => ({ id, ...trimSpareOf(id) })).filter((x) => x.remove.length > 0)}
                   onRearrangeStaffing={() => askRearrangeAll()}
                   attendanceReport={g.attendanceReports?.[0] ?? null}
                   actions={{
@@ -6697,6 +6722,7 @@ export function App() {
                       onYes: () => fillBranchShortage(ids),
                     }),
                     onRecruitForBranch: recruitForBranch,
+                    onTrimSpare: askTrimSpare,
                     onOpenBranchStaff: openBranchStaff,
                   }}
                 />
@@ -7136,7 +7162,7 @@ export function App() {
                               {owned
                                 ? <><br />營收 {fmt(branchGrossIncome(b.id))}/日・薪資 {fmt(branchWages(b.id))}/日（佔營收 {branchGrossIncome(b.id) > 0 ? Math.round(branchWages(b.id) / branchGrossIncome(b.id) * 100) : 0}%）・<b>淨利 {fmt(branchNetIncome(b.id))}/日</b>（週 {fmt(branchNetIncome(b.id) * 7)}）・標準 {Math.round(branchStandardProgress(branchGrossIncome(b.id)) * 100)}%
                                   <br />匯率平衡基準 {fmt(balancedBranchDailyIncome(b.dailyIncome))}・當地日薪約 {fmt(branchRegionalWage(b.dailyIncome))}・成長點 {branchGrowthOf(b.id).toFixed(1)}{b.id === "taipei" ? "・創始店成長 +30%" : ""}・營收無上限
-                                  <br />員工 {roster.length} 人（早 {roster.filter((x) => x.shift === "morning").length}・晚 {roster.filter((x) => x.shift === "evening").length}・休 {roster.filter((x) => x.shift === "off").length}）・建議編制 {staffingPlanOf(b.id).recommendedRoster} 人
+                                  <br />員工 {roster.length} 人（早 {roster.filter((x) => x.shift === "morning").length}・晚 {roster.filter((x) => x.shift === "evening").length}・{offSummary(roster, g.day)}）・建議編制 {staffingPlanOf(b.id).recommendedRoster} 人
                                   {activeEndorsements(b.id).length > 0 && <><br />代言：{activeEndorsements(b.id).map((e) => e.celebrity).join("、")}</>}</>
                                 : <><br />Lv.{b.reqLevel} 解鎖・開幕配置 {STAFF_PER_BRANCH} 人・當地明星：{celebritiesFor(b.id).map((c) => c.name).join("、")}</>}
                               <br />音樂 {audioProfileOf(b.id).genre}・發音 {audioProfileOf(b.id).languageName}
@@ -8530,9 +8556,9 @@ export function App() {
         const full = b.id === "traffic" && flow.value >= MAX_ARRIVALS - 0.05;
         const fixes: { label: string; note: string; run: () => void; lock?: string | null }[] =
           b.id === "checkout" ? [
-            ...(spareCashier ? [{ label: `請休假的 ${spareCashier.name} 來收銀`, note: "免招募費，排進目前這一班，每分鐘多結 3 人；要付日薪",
+            ...(spareCashier ? [{ label: `請備用的 ${spareCashier.name} 來收銀`, note: "免招募費，排進目前這一班，每分鐘多結 3 人；要付日薪",
               run: go(() => {
-                spareCashier.shift = flow.period;
+                setPost(spareCashier, flow.period, g.day);
                 endRest(spareCashier.id);
                 sceneRef.current?.setStaff(staffModes());
                 toast(`${spareCashier.name} 已排進${flow.period === "morning" ? "早班" : "晚班"}收銀。`);
@@ -8544,7 +8570,7 @@ export function App() {
             { label: "一鍵補貨", note: `依熱賣程度備約三天份，約 ${fmt(restockCost)}；資金不足會先補最缺的`, run: go(restockAll) },
             { label: "只補熱賣商品", note: "自己挑商品補，保留現金", run: open("products") },
           ] : b.id === "staff" ? [
-            { label: "調整排班", note: "把休假的人排進早晚班，不用招募費", run: open("staff") },
+            { label: "調整排班", note: "把備用的人排進早晚班，不用招募費；要付日薪", run: open("staff") },
             { label: "依建議編排", note: `不足才招募，每人 ${fmt(GROUP_HIRE_FEE)}`, run: go(() => askAdjustStaff(g.branchId)) },
           ] : full ? [
             { label: "增加商品種類", note: "升級頁最多 5 級，每級讓每筆消費 +6%", run: open("upgrades") },
@@ -9467,11 +9493,11 @@ function StaffPanel(props: {
       <p className="mb-3 rounded-2xl bg-white px-3.5 py-2.5 text-sm font-bold text-slate-700 shadow-sm">
         {isHq ? (
           <>{branchLabel}：共 {roster.length} 人・固定班 9-18 {roster.filter((x) => x.shift === "office").length} 人・
-          客服晚段 12-21 {roster.filter((x) => x.shift === "serviceLate").length} 人・休假 {roster.filter((x) => x.shift === "off").length} 人
+          客服晚段 12-21 {roster.filter((x) => x.shift === "serviceLate").length} 人・{offSummary(roster, g.day)}
           （無晚班，客服部輪班覆蓋 9-21）</>
         ) : (
           <>{branchLabel}：共 {roster.length} 人・早班 {roster.filter((x) => x.shift === "morning").length} 人・
-          晚班 {roster.filter((x) => x.shift === "evening").length} 人・休假 {roster.filter((x) => x.shift === "off").length} 人</>
+          晚班 {roster.filter((x) => x.shift === "evening").length} 人・{offSummary(roster, g.day)}</>
         )}
         {missingCoverage.length > 0
           ? <span className="block text-xs font-black text-[#b45309]">覆蓋提醒：{missingCoverage.slice(0, 6).join("、")}{missingCoverage.length > 6 ? "…" : ""}，服務與收入會受影響。</span>
@@ -9623,8 +9649,8 @@ function StaffPanel(props: {
       </section>
       <div className="mb-2 grid grid-cols-4 gap-1.5" role="group" aria-label="依班別篩選員工">
         {(isHq
-          ? ([["all", "全部"], ["office", "固定班 9-18"], ["serviceLate", "客服晚段"], ["off", "休假"]] as const)
-          : ([["all", "全部"], ["morning", "早班"], ["evening", "晚班"], ["off", "休假"]] as const)).map(([key, label]) => {
+          ? ([["all", "全部"], ["office", "固定班 9-18"], ["serviceLate", "客服晚段"], ["off", "休假／備用"]] as const)
+          : ([["all", "全部"], ["morning", "早班"], ["evening", "晚班"], ["off", "休假／備用"]] as const)).map(([key, label]) => {
           const count = key === "all" ? roster.length : roster.filter((x) => x.shift === key).length;
           const active = shiftFilter === key;
           return (
@@ -9648,8 +9674,8 @@ function StaffPanel(props: {
         </div>
         <div className="mt-2 grid grid-cols-3 gap-1.5" role="group" aria-label="把選取員工排入班別">
           {(isHq
-            ? ([["office", "依制度排班 9-18／客服 9-21"], ["off", "排休假"]] as const)
-            : ([["morning", "排早班"], ["evening", "排晚班"], ["off", "排休假"]] as const)).map(([shift, label]) => (
+            ? ([["office", "依制度排班 9-18／客服 9-21"], ["off", "改為備用"]] as const)
+            : ([["morning", "排早班"], ["evening", "排晚班"], ["off", "改為備用"]] as const)).map(([shift, label]) => (
             <button key={shift} type="button" disabled={selected.size === 0}
               aria-label={`把選取的 ${selected.size} 位員工${label}`}
               onClick={() => { props.onBulkShift([...selected], shift); setSelected(new Set()); }}
@@ -9660,8 +9686,8 @@ function StaffPanel(props: {
         </div>
         <p className="mt-1.5 text-[11px] leading-relaxed text-white/75">
           {isHq
-            ? "總部無晚班：勾選員工後按「依制度排班」，非客服一律固定班 9-18，客服部自動排早段 9-18／晚段 12-21 維持 3+3 輪班；休假是唯一例外。"
-            : "勾選早班、晚班或休假員工後，可一次把選取人員改排到任一班別；也可以在每位員工卡片直接按早班／晚班／休假。"}
+            ? "總部無晚班：勾選員工後按「依制度排班」，非客服一律固定班 9-18，客服部自動排早段 9-18／晚段 12-21 維持 3+3 輪班；備用是不排班、不支薪。"
+            : "勾選員工後，可一次改排到早班、晚班或備用（不排班、不支薪）；也可以在每位員工卡片直接按早班／晚班／備用。"}
         </p>
       </div>
       <div className="flex flex-col gap-1.5">
@@ -9684,7 +9710,7 @@ function StaffPanel(props: {
             <div key={s.id} className={`rounded-2xl px-3.5 py-2.5 shadow-sm ${isSelected ? "bg-[#fff8d6] ring-2 ring-[#f5c542]" : onDuty ? "bg-white" : "bg-slate-100 opacity-80"}`}>
               <div className="flex items-center gap-2.5">
                 <input type="checkbox" checked={isSelected}
-                  aria-label={`選擇${s.name}進行輪班調整，目前${staffShiftLabel(s)}`}
+                  aria-label={`選擇${s.name}進行輪班調整，目前${staffShiftLabel(s, g.day)}`}
                   onChange={(e) => setSelected((prev) => {
                     const next = new Set(prev);
                     if (e.target.checked) next.add(s.id); else next.delete(s.id);
@@ -9704,7 +9730,7 @@ function StaffPanel(props: {
                       {isResting ? `休息中${coverName ? `・${coverName} 代班` : ""}`
                         : coveringName ? `代班留守中（替 ${coveringName}）`
                         : isQueued ? "排隊等休息"
-                        : onDuty ? "值班中" : staffShiftLabel(s)}
+                        : onDuty ? "值班中" : staffShiftLabel(s, g.day)}
                     </span>
                   </div>
                   <div className="text-xs leading-snug text-slate-500">
@@ -9740,7 +9766,7 @@ function StaffPanel(props: {
                   </p>
                   {staffLeaveReason(s, g.day) && (
                     <p className="mt-1.5 rounded-xl bg-[#ffedd5] px-2.5 py-2 text-xs font-bold leading-relaxed text-[#9a3412]">
-                      休假原因：{staffLeaveReason(s, g.day)!.label}・{staffLeaveReason(s, g.day)!.detail}
+                      未值班原因：{staffLeaveReason(s, g.day)!.label}・{staffLeaveReason(s, g.day)!.detail}
                       下方選項可排班回崗位、給休假，或到集中管理開除。
                     </p>
                   )}
@@ -9810,8 +9836,8 @@ function StaffPanel(props: {
               </button>
               <div className="mt-2 grid grid-cols-3 gap-1.5" role="group" aria-label={`選擇${s.name}的輪班班別`}>
                 {(isHq
-                  ? ([["office", "依制度排班"], ["off", "休假"]] as const)
-                  : ([["morning", "早班"], ["evening", "晚班"], ["off", "休假"]] as const)).map(([shift, label]) => (
+                  ? ([["office", "依制度排班"], ["off", "備用"]] as const)
+                  : ([["morning", "早班"], ["evening", "晚班"], ["off", "備用"]] as const)).map(([shift, label]) => (
                   <button key={shift} type="button" aria-pressed={s.shift === shift}
                     aria-label={`將${s.name}排為${label}`}
                     onClick={() => props.onSetShift(s.id, shift)}

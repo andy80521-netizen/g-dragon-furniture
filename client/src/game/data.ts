@@ -289,19 +289,18 @@ export function staffLeaveReason(s: Staff, day: number): StaffLeaveReason | null
   if (s.shift !== "off") return null;
   if ((s.restUntilDay ?? 0) >= day && s.lastDisciplineDay !== day)
     return { kind: "paid", label: "帶薪休假中",
-      detail: `已核准休假至第 ${s.restUntilDay} 天，休假期間照支日薪 ${s.wage ?? 450} 澳幣，結束後自動回原班別。` };
+      detail: `已核准休假至第 ${s.restUntilDay} 天，休假期間照支日薪 ${s.wage ?? 450} 澳幣，結束後${!s.leaveReturnShift || s.leaveReturnShift === "off" ? "回到備用（未排班）" : "自動回原班別"}。` };
   if (s.leaveScheduledDay === day && s.lastDisciplineDay !== day)
     return { kind: "paid", label: "今日帶薪休假",
-      detail: `今日排定獎勵休假，照支日薪 ${s.wage ?? 450} 澳幣，明日回原班別。` };
-  if (s.lastDisciplineDay !== undefined && s.lastDisciplineDay > 0
-      && day - s.lastDisciplineDay <= 1)
+      detail: `今日排定獎勵休假，照支日薪 ${s.wage ?? 450} 澳幣。` };
+  if (s.lastDisciplineDay === day && s.leaveReturnShift)
     return { kind: "unpaid-suspend", label: "留職停薪（停職反省）",
-      detail: `第 ${s.lastDisciplineDay} 天被停職，停職期間不支薪但仍佔編制；重新排班即可回崗位，或開除解除職務。` };
+      detail: `今天停職、不支薪，明天自動${s.leaveReturnShift === "off" ? "回到備用" : "回原班別"}。` };
   if ((s.leavePendingDays ?? 0) > 0)
     return { kind: "pending", label: "待排帶薪休假",
-      detail: `已核准待排休假 ${s.leavePendingDays} 天，輪排到時照支日薪；目前未分配排班、不支薪但佔編制。` };
-  return { kind: "unassigned", label: "未分配排班（一般輪休）",
-    detail: "目前未排早班／晚班，輪休期間不支薪但佔編制資源；可直接排班回崗位、給帶薪休假，或開除解除職務。" };
+      detail: `已核准待排休假 ${s.leavePendingDays} 天，輪到時照支日薪；目前是備用、不支薪。` };
+  return { kind: "unassigned", label: "備用（未排班）",
+    detail: "目前沒有排早班或晚班，不支薪。可以直接排班，或在集中管理精簡備用人力。" };
 }
 export function paidLeaveMonitorReason(s: Staff, day: number): string | null {
   if (s.shift !== "off") return null;
