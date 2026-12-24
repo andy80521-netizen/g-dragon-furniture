@@ -2,7 +2,7 @@
 
 ## 任務 007：人事編排、共用庫存、總部名冊
 
-- 狀態：待驗證（Hu 已於 2026-12-24 合併到 `main`，merge commit `3770c6c5e2a5a9e0f9fd4749631c540857a9e28c`；尚未上線，等 Hu 決定）
+- 狀態：部分通過（Hu 這邊本地合成驗證完成，待 Hu 決定是否上線；正式 SDK 建置、手機寬度 360／390、真實存檔副本未驗證。Hu 已於 2026-12-24 合併到 `main`，merge commit `3770c6c5e2a5a9e0f9fd4749631c540857a9e28c`；尚未上線）
 - 日期：2026-12-24
 - 分支：`hu/staff-modes`（含任務 005、006 全部內容，請用這個版本取代 006）
 - Commit：`8dfc2ba820b0db1fa993f18977638485f304f6a1`
@@ -28,7 +28,16 @@
 6. 手機寬度 360 與 390：編排視窗可捲動、文字沒有截斷。
 
 ### 驗證結果
-（待填）
+Muse 於 2026-12-24 在 Hu 這邊本地驗證，鎖定指定 commit 8dfc2ba（`hu/staff-modes` head 與指定 commit 一致；該 commit 已在 `main` 內，`main` 比它多的只有 CLAUDE.md／MUSE_HANDOFF.md／WORK_STATUS.md 文件變更，程式無差異）。全程未動 Sunny/Hu 真實存檔、未執行 seedHuTestSave／restoreReportedProgress／resetGame、未覆蓋現行版、未上線、未傳訊息給 Sunny；測試用合成資料與程式碼層級檢查。
+
+1. 型別/測試/建置：部分通過。29 項規則測試 29 pass/0 fail（351 expect，gameplay 20＋staffLeave 8＋saveFormat 1，含三種編排方式與共用庫存新測試）；client/server tsc（dev stub 型別）exit 0；build:server 成功（189 modules，actions.js 186.26 KB，與任務 006 相同，server 未改）；等效 client 打包成功（JS 約 2.0 MB）。正式 `@hatch/space-sdk` 建置仍未驗證（本地只有 dev stub），需 Muse Space 正式環境。
+2. 三種編排方式：合成試算通過。同一間店（潛力營收 278,000、平均日薪 480、目前值班 24 人）：省人事值班 38 人／日薪 18,240／推估淨利 304,668，平衡 56 人／26,880／328,768，最大淨利 72 人／34,560／336,360，順序合理（省人事最少、最大淨利淨利最高）；以平衡建議人數再算一次 action=keep（差距一成內維持），再開「要招」應為 0 或很少。預覽值班人數＝recommendedOnDuty，執行走 adjustStaffToRecommended 依同一 plan 排班；招募費在 applyStaffChoice 只扣一次（hire × GROUP_HIRE_FEE），adjustStaffToRecommended 本身不另收費，且有 staffChoiceDoneRef 防重複點擊。真實存檔副本上「選平衡後值班人數與預覽相同」未實測（無副本；休假/停職者不排班，實際值班可能略低於預覽）。
+3. 資金不足/停時：程式碼層級通過。付不起招募費的方式按鈕 disabled 並標「資金不足」，applyStaffChoice 亦再檢查 money < fee 直接返回；staffChoice 已加入 held 條件，視窗開著時遊戲時間停。
+4. 打烊出貨/扣薪/補貨：規則與程式碼層級通過。branchStockFactor 全有貨 1、半缺貨 0.8、全缺貨 0.6（最低六成）；branchDailyUnits 每 30,000 營收一件（200,000→7、5,000→1、0→0）；drainStock 合成扣貨不變負數（庫存 a10/b1/c0 扣 12 件實際出貨 7 件，剩 a4/b0/c0）。打烊結算 otherIncome 逐店算出貨件數扣共用庫存，結算畫面有「其他分店出貨」列；遲到/早退 LATE_DEDUCT=0.25，lateDeduct 自當日薪資扣除，結算畫面有「遲到早退扣薪」列。一鍵補貨 restockPlan 把其他分店每日出貨量計入 units，restockTarget 上限由 40 提高到 120，備全部分店約三天份。實際過一天的完整結算未實跑（無測試存檔副本進遊戲）。
+5. 總部超過 48 人：程式碼層級通過。sanitizeRoster 在 keepAsSaved（現行名冊存檔）時，總部/工廠未配對到開幕編制的人 cap=Infinity 照存檔保留，不因超編消失；招募上限不變（總部 48、每部門 6、工廠 16，招募路徑仍檢查）。與任務 006 相比 server/drizzle 與存檔欄位未改，編排方式選擇只存 localStorage，舊存檔相容。總部超過 48 人的測試存檔實際載入並存一次未實測（本地無此存檔）。
+6. 手機寬度 360/390：未驗證。編排視窗為 max-w-md、內容區 overflow-y-auto 可捲動（程式碼層級），但 360/390 寬度文字是否截斷需在 Space 正式環境或實機確認。
+
+結論：程式面與規則（編排三選一、共用庫存出貨、遲到早退扣薪、總部/工廠超編保留）在本地合成驗證通過；上線前仍缺正式 SDK 建置、手機寬度 360/390 檢查、真實存檔副本載入與實際過一天結算。由 Hu 決定是否正式上線，決定前不覆蓋現行版本。
 
 ## 任務 006：存檔安全與經濟漏洞
 
