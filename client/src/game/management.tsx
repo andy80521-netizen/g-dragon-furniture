@@ -576,6 +576,31 @@ export function HrPanel(props: {
             {showAllTeams ? "只看前 6 隊" : `看全部 ${teams.length} 隊`}
           </button>
         )}
+        {(props.spareTrim?.length ?? 0) > 0 && (
+          <details className="mt-2 rounded-2xl bg-slate-50 px-3 py-2 text-slate-800">
+            <summary className="min-h-10 cursor-pointer content-center text-sm font-black">
+              備用人力過多：{props.spareTrim!.length} 間分店・可精簡 {props.spareTrim!.reduce((a, x) => a + x.remove.length, 0)} 人
+            </summary>
+            <p className="mt-1 text-xs leading-relaxed text-slate-600">
+              備用是沒有排班、不支薪的人，放著不會多花錢。想整理名冊時才精簡；每店會保留輪休預備人數。
+            </p>
+            <div className="mt-2 flex max-h-72 flex-col gap-1.5 overflow-y-auto">
+              {props.spareTrim!.map((x) => (
+                <div key={x.id} className="flex items-center gap-2 rounded-xl bg-white px-3 py-2">
+                  <div className="min-w-0 flex-1 text-xs font-bold leading-snug">
+                    <b className="text-sm">{branchCity(x.id)}</b>・備用 {x.spare} 人
+                    <br />資遣費 {fmt(x.severance)}
+                  </div>
+                  <button type="button" aria-label={`精簡${branchCity(x.id)}備用員工 ${x.remove.length} 人`}
+                    onClick={() => actions.onTrimSpare?.(x.id)}
+                    className="min-h-10 shrink-0 rounded-xl bg-[#17171c] px-3 text-xs font-black text-white">
+                    精簡 {x.remove.length} 人
+                  </button>
+                </div>
+              ))}
+            </div>
+          </details>
+        )}
         <button type="button" aria-expanded={showPeople} onClick={() => setShowPeople((v) => !v)}
           className="mt-2 min-h-12 w-full rounded-2xl bg-[#17171c] px-3 py-3 text-sm font-black text-white">
           {showPeople ? "收起個人管理" : `展開個人管理（面談 ${pending.length} 件・考勤・獎懲・福利）`}
@@ -640,31 +665,6 @@ export function HrPanel(props: {
 
         {centralTab === "shortage" ? (
           <div className="mt-3">
-            {(props.spareTrim?.length ?? 0) > 0 && (
-              <details className="mb-3 rounded-2xl bg-white p-3.5 text-slate-800">
-                <summary className="min-h-10 cursor-pointer text-sm font-black">
-                  備用人力過多：{props.spareTrim!.length} 間分店・可精簡 {props.spareTrim!.reduce((a, x) => a + x.remove.length, 0)} 人
-                </summary>
-                <p className="mt-1 text-xs leading-relaxed text-slate-600">
-                  備用是沒有排班、不支薪的人，放著不會多花錢。想整理名冊時才精簡；每店會保留輪休預備人數。
-                </p>
-                <div className="mt-2 flex max-h-72 flex-col gap-1.5 overflow-y-auto">
-                  {props.spareTrim!.map((x) => (
-                    <div key={x.id} className="flex items-center gap-2 rounded-xl bg-slate-100 px-3 py-2">
-                      <div className="min-w-0 flex-1 text-xs font-bold leading-snug">
-                        <b className="text-sm">{branchCity(x.id)}</b>・備用 {x.spare} 人
-                        <br />資遣費 {fmt(x.severance)}
-                      </div>
-                      <button type="button" aria-label={`精簡${branchCity(x.id)}備用員工 ${x.remove.length} 人`}
-                        onClick={() => actions.onTrimSpare?.(x.id)}
-                        className="min-h-10 shrink-0 rounded-xl bg-[#17171c] px-3 text-xs font-black text-white">
-                        精簡 {x.remove.length} 人
-                      </button>
-                    </div>
-                  ))}
-                </div>
-              </details>
-            )}
             {shortages.length === 0 ? (
               <p className="rounded-2xl bg-white/12 px-3.5 py-3 text-sm font-bold">
                 {ownedBranches.length} 間分店編制完整，無人員缺失。
