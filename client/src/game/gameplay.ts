@@ -111,6 +111,36 @@ export const LISTING = {
 export const ISSUE_SHARES = 5000;
 export const NEWS_SHARE_SCALE = 0.35;
 
+/** 股價的合理水準：階段、分店數提高它，股數變多會稀釋 */
+export function shareAnchor(stage: string, branchCount: number, shares: number): number {
+  return (stage === "listed" ? 65 : 28) * (1 + 0.04 * Math.max(0, branchCount - 1))
+    * Math.sqrt(100000 / Math.max(10000, shares));
+}
+/** 股價偏離合理水準越多，每天被拉回越多；拉力一定大過利多的總和 */
+export function priceReversion(price: number, stage: string, branchCount: number, shares: number): number {
+  return clamp(0.06 * Math.log(shareAnchor(stage, branchCount, shares) / Math.max(0.01, price)), -0.15, 0.01);
+}
+/** 增發後的股價倍率：新股稀釋，再加短期賣壓 3%；sharesAfter 含新股 */
+export function issuePriceFactor(shares: number, sharesAfter: number): number {
+  return 0.97 * (1 - shares / Math.max(shares * 2, sharesAfter));
+}
+
+// ---------------------------------------------------------------- 物流調度
+// 量大貨款有折扣，但貨款一定要付；運費固定，商品越多越划算。
+export type LogisticsMode = "road" | "air" | "container";
+export const LOGISTICS_LABEL: Record<LogisticsMode, string> = { road: "陸運車隊", air: "空運貨機", container: "貨櫃海運" };
+export const LOGISTICS_LOW_STOCK = 14;
+const LOGISTICS = {
+  road: { fee: 1000, qty: 4, price: 1 }, air: { fee: 5000, qty: 8, price: 0.92 }, container: { fee: 12000, qty: 12, price: 0.85 },
+} as const;
+export function logisticsPlan(mode: LogisticsMode, products: { id: string; cost: number }[], stock: Record<string, number>) {
+  const rule = LOGISTICS[mode];
+  const lines = products.filter((p) => (stock[p.id] ?? 0) < LOGISTICS_LOW_STOCK)
+    .sort((a, b) => (stock[a.id] ?? 0) - (stock[b.id] ?? 0)).slice(0, 8).map((p) => ({ id: p.id, qty: rule.qty, cost: p.cost }));
+  const goods = Math.round(lines.reduce((a, x) => a + x.qty * x.cost, 0) * rule.price);
+  return { lines, units: lines.length * rule.qty, goods, fee: rule.fee, total: goods + rule.fee };
+}
+
 // ---------------------------------------------------------------- 公司規模
 /** 媒體宣傳與裝潢費用：每多一間店 +6% */
 export function companyCostScale(branchCount: number): number {
@@ -260,9 +290,10 @@ export interface TodayStats {
   stay: Record<string, number>; // 今天在各分店待了幾個遊戲分鐘
   soldOut: number; // 想買的東西賣完而離開的客人
   traffic: number; // 今天的客流倍率（趕緊急訂單時會變少）
+  worked: string[]; // 今天已上班、後來停職或改成備用的人（薪水照付）
 }
 export const emptyToday = (): TodayStats =>
-  ({ customers: 0, sales: 0, converted: 0, cash: 0, lost: 0, jobs: {}, solved: [], promoCost: 0, stay: {}, soldOut: 0, traffic: 1 });
+  ({ customers: 0, sales: 0, converted: 0, cash: 0, lost: 0, jobs: {}, solved: [], promoCost: 0, stay: {}, soldOut: 0, traffic: 1, worked: [] });
 
 export interface DayStamp { day: number; totalSales: number; totalCustomers: number; pendingProfit: number }
 const dayKey = (slot: string) => `gdragon-furniture-day-v1:${slot}`;
@@ -302,6 +333,7 @@ export function loadDayProgress(slot: string, stamp: DayStamp): { clock: number;
     lost: Math.max(0, Math.trunc(num(t.lost))), jobs,
     promoCost: Math.max(0, num(t.promoCost)), stay: counts(t.stay),
     soldOut: Math.max(0, Math.trunc(num(t.soldOut))), traffic: clamp(num(t.traffic, 1), 0.3, 1),
+    worked: Array.isArray(t.worked) ? t.worked.filter((x): x is string => typeof x === "string").slice(0, 6000) : [],
     solved: Array.isArray(t.solved) ? ids.filter((id) => (t.solved as unknown[]).includes(id)) : [],
   } };
 }

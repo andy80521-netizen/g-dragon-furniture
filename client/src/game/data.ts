@@ -295,7 +295,7 @@ export function staffLeaveReason(s: Staff, day: number): StaffLeaveReason | null
       detail: `今日排定獎勵休假，照支日薪 ${s.wage ?? 450} 澳幣。` };
   if (s.lastDisciplineDay === day && s.leaveReturnShift)
     return { kind: "unpaid-suspend", label: "留職停薪（停職反省）",
-      detail: `今天停職、不支薪，${(s.restUntilDay ?? 0) > day ? "之後接著休假，結束後" : "明天"}自動${s.leaveReturnShift === "off" ? "回到備用" : "回原班別"}。` };
+      detail: `今天停職，不支薪（停職前已上班則照付），${(s.restUntilDay ?? 0) > day ? "之後接著休假，結束後" : "明天"}自動${s.leaveReturnShift === "off" ? "回到備用" : "回原班別"}。` };
   if ((s.leavePendingDays ?? 0) > 0)
     return { kind: "pending", label: "待排帶薪休假",
       detail: `已核准待排休假 ${s.leavePendingDays} 天，輪到時照支日薪；目前是備用、不支薪。` };

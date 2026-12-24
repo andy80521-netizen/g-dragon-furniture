@@ -2,7 +2,7 @@ import { beforeEach, expect, test } from "bun:test";
 import {
   bestBranchPrice, branchPriceFactor, checkoutFactor, clearLimits, limitLeft, restockTarget, useLimit, effectiveGrowth, emptyToday, findBottleneck,
   loadDayProgress, openCostMultiplier, panelLock, priceTraffic, PRICE_TICKET,
-  LISTING, companyCostScale, mediaCost, questReward, questTarget, renovationCost, starNeeds, branchStars, stockFactor,
+  LISTING, ISSUE_SHARES, issuePriceFactor, logisticsPlan, priceReversion, shareAnchor, companyCostScale, mediaCost, questReward, questTarget, renovationCost, starNeeds, branchStars, stockFactor,
   promoLift, rescueOptions, rollChallenge, saveDayProgress, seasonOf,
 } from "./gameplay";
 
@@ -109,4 +109,20 @@ test("趕緊急訂單的客流減少，當天重開遊戲仍有效", () => {
   const stamp = { day: 9, totalSales: 1, totalCustomers: 1, pendingProfit: 0 };
   saveDayProgress("hu", stamp, 700, { ...emptyToday(), traffic: 0.7, soldOut: 4 });
   expect(loadDayProgress("hu", stamp)?.today.traffic).toBe(0.7); expect(loadDayProgress("hu", stamp)?.today.soldOut).toBe(4);
+});
+test("物流調度一定要付貨款；沒有低庫存就沒有東西可運", () => {
+  const p = [...Array(12)].map((_, i) => ({ id: `p${i}`, cost: 1000 + i }));
+  const low = logisticsPlan("container", p, {});
+  expect(low.lines.length).toBe(8); expect(low.units).toBe(96); expect(low.total).toBeGreaterThan(96 * 1000 * 0.85);
+  expect(logisticsPlan("road", p, Object.fromEntries(p.map((x) => [x.id, 20]))).lines.length).toBe(0);
+});
+test("股價長期不會無限上漲；增發會稀釋", () => {
+  let price = 65; let top = 0;
+  for (let day = 0; day < 1000; day++) {
+    price *= 1 + 0.034 + 0.01 + 0.016 + 0.0175 + priceReversion(price, "listed", 50, 100000); // 每項都最好的情況
+    top = Math.max(top, price);
+  }
+  expect(top).toBeLessThan(shareAnchor("listed", 50, 100000) * 6); expect(Number.isFinite(price)).toBe(true);
+  expect(issuePriceFactor(ISSUE_SHARES, 105000)).toBeLessThan(0.93);
+  expect(priceReversion(1e5, "listed", 50, 100000)).toBeGreaterThanOrEqual(-0.15);
 });

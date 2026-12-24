@@ -16,6 +16,15 @@ export function offKind(s: Staff, day: number): OffKind | null {
   if ((s.restUntilDay ?? 0) >= day) return "leave";
   return "spare";
 }
+/** 今天是否已經上過班：班別開始滿 30 分鐘就算 */
+export function hasWorkedToday(shift: Shift, clockMinutes: number): boolean {
+  const start = shift === "evening" ? 15 : shift === "serviceLate" ? 12 : shift === "off" ? 99 : 9;
+  return clockMinutes >= start * 60 + 30;
+}
+/** 員工編號重新載入後會改變，當天紀錄用分店加姓名 */
+export const workedKey = (s: Staff): string => `${s.branchId}:${s.name}`;
+/** 減薪下限：當地行情的七成 */
+export const wageFloor = (regionalWage: number): number => Math.round((regionalWage * 0.7) / 5) * 5;
 export const OFF_LABEL: Record<OffKind, string> = { leave: "休假中", suspended: "停職", spare: "備用" };
 /** 例如「休假 2 人・停職 1 人・備用 12 人」；0 人的項目不顯示，全部為 0 時顯示備用 0 人 */
 export function offSummary(list: Staff[], day: number): string {

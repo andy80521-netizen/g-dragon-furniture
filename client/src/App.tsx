@@ -43,15 +43,16 @@ import {
   CHALLENGE_LABEL, LIMITS, addWeekCash, confirmDayProgress, weekCash, MAX_ARRIVALS, clearLimits, restockTarget, useLimit as takeLimit, FESTIVAL_TRAFFIC, GROUP_HIRE_FEE, ONSITE_GROWTH, PRICE_LABELS, PRICE_TICKET,
   bottleneckLosses, bestBranchPrice, branchPriceFactor, branchStars, brandQuality, challengeProgress,
   checkoutCapacity, checkoutFactor, effectiveGrowth, emptyToday, findBottleneck, jobRewardScale, ISSUE_SHARES, LISTING, mediaCost, NEWS_SHARE_SCALE,
-  NIGHT_RESTOCK, questReward, questTarget, renovationCost, RESCUE, starNeeds, stockFactor,
+  NIGHT_RESTOCK, LOGISTICS_LABEL, LOGISTICS_LOW_STOCK, logisticsPlan, issuePriceFactor, priceReversion, type LogisticsMode, questReward, questTarget, renovationCost, RESCUE, starNeeds, stockFactor,
   loadChallenge, loadDayProgress, localPromoCost,
   openCostMultiplier, panelLock, priceTraffic, promoLift, promoStaffFit, repeatFactor, rescueOptions,
   rollChallenge, saveChallenge, saveDayProgress, seasonDemand, seasonOf,
   type BottleneckId, type BranchStars, type ChallengeState, type DayStamp, type RescueOption, type TodayStats,
 } from "./game/gameplay";
 import {
-  LEAVE_PENDING_MAX, canGrantLeave, endLeaveIfDue, offKind, OFF_LABEL, offSummary, setPost, startLeave, suspendToday, trimPlan,
+  LEAVE_PENDING_MAX, canGrantLeave, hasWorkedToday, wageFloor, workedKey, endLeaveIfDue, offKind, OFF_LABEL, offSummary, setPost, startLeave, suspendToday, trimPlan,
 } from "./game/staffLeave";
+import { SAVE_HARD_LIMIT, SAVE_SOFT_LIMIT, STAFF_WARN_COUNT, slimStaff } from "./game/saveFormat";
 import {
   gameAudio, audioProfileOf, loadAudioSettings, type AudioSettings,
 } from "./game/audio";
@@ -396,10 +397,9 @@ function sanitizeRoster(rawStaff: unknown, branches: string[], legacyHqRotation 
   }
   const matched = new Set<Staff>();
   const oldPairs: { old: Staff; row: Staff }[] = [];
-  // 現行版本的存檔記著每間分店實際有誰：照實載入，被開除或離職的人
+  // 現行版本的存檔記著每間分店、總部與工廠實際有誰：照實載入，被開除或離職的人
   // 不會免費補回來。沒有名冊的舊存檔／復原存檔仍補開幕編制。
-  const isStore = (bid: string) => bid !== "taipei-hq" && bid !== "taipei-factory";
-  const keepAsSaved = currentRoster && oldStaff.some((o) => isStore(o.branchId));
+  const keepAsSaved = currentRoster && oldStaff.length > 0;
   // 總部混搭制遷移：每部門只留 6 人。舊存檔（每部門 10 人）依職級／
   // 績效保留最強的 6 位進新編制，其餘離開名冊；保留者依新制度排班
   // （非客服全員 9-18，客服 3 人 9-18＋3 人 12-21，休假者維持休假）。
@@ -427,11 +427,13 @@ function sanitizeRoster(rawStaff: unknown, branches: string[], legacyHqRotation 
       const slotInDept = rosterIndex - (STAFF_PER_BRANCH + FACTORY_STAFF_COUNT)
         - HQ_DEPARTMENTS.findIndex((d) => d.name === baseStaff.dept) * HQ_STAFF_PER_DEPT;
       const old = kept[slotInDept];
-      if (!old) return [baseStaff];
+      if (!old) return keepAsSaved ? [] : [baseStaff];
       const row: Staff = {
         ...baseStaff,
         name: old.name,
-        shift: !legacyHqRotation && old.shift === "off" ? "off" as Shift
+        role: keepAsSaved ? old.role : baseStaff.role,
+        shift: keepAsSaved ? (baseStaff.dept !== "客服部" && old.shift === "serviceLate" ? "office" as Shift : old.shift)
+          : !legacyHqRotation && old.shift === "off" ? "off" as Shift
           : hqShiftForSlot(HQ_DEPARTMENTS.find((d) => d.name === baseStaff.dept)?.id ?? "",
               hqSlotOf.get(old) ?? slotInDept),
         energy: old.energy, mood: old.mood, skill: old.skill, wage: old.wage,
@@ -456,7 +458,7 @@ function sanitizeRoster(rawStaff: unknown, branches: string[], legacyHqRotation 
       o.branchId === baseStaff.branchId && o.dept === baseStaff.dept)
       ?? (keepAsSaved ? undefined : oldStaff.find((o) => !matched.has(o) && o.name === baseStaff.name
         && o.branchId !== "taipei-hq"));
-    if (!old) return keepAsSaved && isStore(baseStaff.branchId) ? [] : [baseStaff];
+    if (!old) return keepAsSaved ? [] : [baseStaff];
     matched.add(old);
     const row: Staff = {
       ...baseStaff,
@@ -487,8 +489,8 @@ function sanitizeRoster(rawStaff: unknown, branches: string[], legacyHqRotation 
   const countOf = (bid: string) => roster.reduce((n, r) => n + (r.branchId === bid ? 1 : 0), 0);
   for (const old of oldStaff) {
     if (matched.has(old)) continue;
-    // 照實載入時，分店同事同名也各自保留，不能因此少一個人
-    if (!(keepAsSaved && isStore(old.branchId))
+    // 照實載入時，同事同名也各自保留，不能因此少一個人
+    if (!keepAsSaved
         && (rosterNames.has(old.name) || !/^[A-Za-z]/.test(old.name))) continue;
     if (old.branchId !== "taipei-factory" && old.branchId !== "taipei-hq" && !owned.has(old.branchId)) continue;
     // 分店員工人數無限制；只有工廠（16）與總部（48）維持固定編制。
@@ -941,21 +943,22 @@ function pruneGameState(state: GameState): void {
 function serializeGameState(state: GameState): string | null {
   pruneGameState(state);
   try {
-    const json = JSON.stringify(state);
-    if (json.length <= 1950000) return json;
+    const slim: GameState = { ...state, staff: state.staff.map(slimStaff) };
+    const json = JSON.stringify(slim);
+    if (json.length <= SAVE_SOFT_LIMIT) return json;
     // Emergency compaction for a full 50-branch roster: trim optional
     // history first, then staff prose, rather than failing the save.
     const compact: GameState = {
-      ...state,
+      ...slim,
       bag: state.bag.slice(-50),
-      requests: state.requests.slice(-20),
-      deliveryOrders: state.deliveryOrders.slice(-20),
+      requests: state.requests.slice(0, 20), // 新的在前
+      deliveryOrders: state.deliveryOrders.slice(0, 20),
       customDesigns: state.customDesigns.slice(-6),
-      mysteryReports: state.mysteryReports.slice(-2),
-      staff: state.staff.map((s) => ({ ...s, trait: undefined, background: undefined })),
+      mysteryReports: state.mysteryReports.slice(0, 2),
+      staff: slim.staff.map((s) => ({ ...s, trait: undefined, background: undefined })),
     };
     const compactJson = JSON.stringify(compact);
-    return compactJson.length <= 2000000 ? compactJson : null;
+    return compactJson.length <= SAVE_HARD_LIMIT ? compactJson : null;
   } catch {
     return null;
   }
@@ -1188,6 +1191,15 @@ export function App() {
   const [closedDay, setClosedDay] = useState(false);
   const [rescue, setRescue] = useState<RescueOption[] | null>(null);
   const [bottleneckOpen, setBottleneckOpen] = useState(false);
+  // 這台裝置載入或上次存檔時的版本；伺服器版本不同就代表別的裝置存過
+  const saveBaseRef = useRef<string | null>(null);
+  const unconfirmedSavesRef = useRef<string[]>([]); // 送出後沒收到回覆的存檔，可能其實已寫入
+  const saveBlockedRef = useRef(false);
+  const overwriteSaveRef = useRef(false);
+  const [saveConflict, setSaveConflict] = useState<null | {
+    remote: { day: number; money: number; branchCount: number; updatedAt: string } | null;
+  }>(null);
+  const choosingSlotRef = useRef(false);
   const sizeWarnedDayRef = useRef(0); // 存檔空間提醒，每個營業日最多一次
   const movedTodayRef = useRef(new Set<string>()); // 今天已因調職加過心情的人
   const confirmedRef = useRef<object | null>(null); // 同一個確認視窗只執行一次
@@ -1375,7 +1387,7 @@ export function App() {
     if (now - saveErrorAtRef.current < 30000) return;
     saveErrorAtRef.current = now;
     const message = error instanceof Error ? error.message : "";
-    toast(message.includes("存檔保護") || message.includes("訪客") || message.includes("存檔資料")
+    toast(message.includes("存檔保護") || message.includes("存檔衝突") || message.includes("訪客") || message.includes("存檔資料")
       ? message
       : "存檔失敗：目前進度尚未保存，請檢查網路後到「經營總覽」按手動存檔。");
   }, [toast]);
@@ -1387,6 +1399,7 @@ export function App() {
     const slot = activeSlotRef.current;
     if (!loadedRef.current || !slot || unknownGuestRef.current) return Promise.resolve(false);
     if (guestRef.current && !options?.allowGuestManual) return Promise.resolve(false);
+    if (saveBlockedRef.current && !overwriteSaveRef.current) return Promise.resolve(false);
     if (saveInFlightRef.current) {
       saveAgainRef.current = true;
       return savePromiseRef.current ?? Promise.resolve(false);
@@ -1407,20 +1420,48 @@ export function App() {
             reportSaveError(new Error("員工人數太多，存檔放不下，尚未保存！請到「員工集中管理」精簡備用人力，再手動存檔。"));
             return false;
           }
-          if (stateJson.length > 1_700_000 && sizeWarnedDayRef.current !== gameRef.current.day) {
+          if (gameRef.current.staff.length > STAFF_WARN_COUNT && sizeWarnedDayRef.current !== gameRef.current.day) {
             sizeWarnedDayRef.current = gameRef.current.day;
-            toast(`全公司 ${gameRef.current.staff.length} 人，存檔空間快滿了。滿了會無法存檔，請先到「員工集中管理」精簡備用人力，暫停招募。`);
+            toast(`全公司 ${gameRef.current.staff.length} 人，快到存檔上限 ${STAFF_SAVE_SAFETY_LIMIT} 人。超過會無法存檔，請先到「員工集中管理」精簡備用人力，暫停招募。`);
           }
           // 當天時刻只存在這台裝置，不寫進存檔；玩對方存檔時不記錄。
           if (!guestRef.current) saveDayProgress(slot, stamp, clockAtSave, todayAtSave);
           try {
-            const r = await api.saveGame({ slot, stateJson });
+            const r = await api.saveGame({
+              slot, stateJson, baseUpdatedAt: saveBaseRef.current, overwrite: overwriteSaveRef.current || undefined,
+            });
+            saveBaseRef.current = r.updatedAt;
+            unconfirmedSavesRef.current = [];
+            overwriteSaveRef.current = false;
+            saveBlockedRef.current = false;
             savedVersionRef.current = versionAtSave;
             if (!guestRef.current) confirmDayProgress(slot, stamp);
             if (dirtyVersionRef.current === versionAtSave) dirtyRef.current = false;
             setSavedAt(new Date(r.updatedAt).toLocaleTimeString("zh-TW", { hour: "2-digit", minute: "2-digit" }));
           } catch (error) {
-            reportSaveError(error);
+            const overwriting = overwriteSaveRef.current;
+            overwriteSaveRef.current = false;
+            if (!(error instanceof Error && error.message.includes("存檔衝突"))) {
+              // 可能已寫入、只是沒收到回覆：記下內容，下次衝突時比對
+              unconfirmedSavesRef.current = [...unconfirmedSavesRef.current.slice(-2), stateJson];
+              reportSaveError(error);
+              return false;
+            }
+            try {
+              const remote = (await api.getSave({}))[slot];
+              if (remote.stateJson && unconfirmedSavesRef.current.includes(remote.stateJson)) {
+                saveBaseRef.current = remote.updatedAt; // 就是這台剛才送出的那一份
+                unconfirmedSavesRef.current = [];
+                overwriteSaveRef.current = overwriting;
+                continue;
+              }
+              saveBaseRef.current = remote.updatedAt;
+              saveBlockedRef.current = true;
+              setSaveConflict({ remote: remote.summary && remote.updatedAt
+                ? { ...remote.summary, updatedAt: remote.updatedAt } : null });
+            } catch {
+              reportSaveError(error);
+            }
             return false;
           }
           if (!saveAgainRef.current &&
@@ -2140,13 +2181,13 @@ export function App() {
   // 場景只以低幀率畫背景（見 scene.ts），關閉覆蓋層自動恢復。
   useEffect(() => {
     const stopped = paused || !started || panel !== null || showHelp || daySummary !== null || incident !== null
-      || bottleneckOpen || confirmAction !== null || mystery?.phase === "report" || rescue !== null || closedDay;
+      || bottleneckOpen || confirmAction !== null || mystery?.phase === "report" || rescue !== null || closedDay || saveConflict !== null;
     sceneRef.current?.setPaused(
       paused || !started || panel !== null || workstation !== null
       || experience !== null || showHelp || daySummary !== null || incident !== null
-      || bottleneckOpen || confirmAction !== null || mystery?.phase === "report" || rescue !== null || closedDay,
+      || bottleneckOpen || confirmAction !== null || mystery?.phase === "report" || rescue !== null || closedDay || saveConflict !== null,
       !stopped);
-  }, [paused, started, panel, workstation, experience, showHelp, daySummary, incident, bottleneckOpen, confirmAction, mystery, rescue, closedDay]);
+  }, [paused, started, panel, workstation, experience, showHelp, daySummary, incident, bottleneckOpen, confirmAction, mystery, rescue, closedDay, saveConflict]);
 
   // Every panel page starts at the top: the shared scroll container kept
   // the menu's scroll position, so e.g. the promo manager opened halfway
@@ -2433,7 +2474,8 @@ export function App() {
           toast(`考勤結算：缺勤 ${absentToday.size} 人（當日不支薪）・遲到 ${lateToday} 人・早退 ${earlyToday} 人；低考勤共 ${lowNow} 人，到「員工集中管理」考勤控管多選處理。`);
         }
         const wages = g.staff.reduce((a, st) =>
-          a + (absentToday.has(st.id) ? 0 : staffDailyWageCost(st, g.day)), 0);
+          a + (absentToday.has(st.id) ? 0 : staffDailyWageCost(st, g.day)
+            || (todayRef.current.worked.includes(workedKey(st)) ? st.wage ?? 450 : 0)), 0);
         // 今天待最久的分店由玩家現場經營，其餘分店才算分店收入。
         const homeBranch = Object.entries(todayRef.current.stay)
           .filter(([id]) => g.branches.includes(id)).sort((a, b) => b[1] - a[1])[0]?.[0] ?? g.branchId;
@@ -2648,9 +2690,21 @@ export function App() {
   // A corrupt save blocks entry instead of starting a default game that
   // autosave could write over the real progress.
   const chooseSlot = async (slot: SaveSlot, fresh: boolean) => {
-    const data = saveQuery.data?.[slot];
-    if (!data) return;
-    const identity = saveQuery.data?.viewerSlot ?? null;
+    if (choosingSlotRef.current) return;
+    choosingSlotRef.current = true;
+    try { await enterSlot(slot, fresh); } finally { choosingSlotRef.current = false; }
+  };
+  const enterSlot = async (slot: SaveSlot, fresh: boolean) => {
+    gameAudio.unlock(); // 手機要在點擊當下解鎖聲音，不能等網路
+    // 開始畫面可能開很久了：先拿最新存檔。網路慢就用畫面上的，之後存檔仍有衝突保護。
+    const latest = await Promise.race([
+      saveQuery.refetch().then((q) => q.data),
+      new Promise<undefined>((done) => window.setTimeout(done, 4000)),
+    ]).catch(() => undefined);
+    const saves = latest ?? saveQuery.data;
+    const data = saves?.[slot];
+    if (!saves || !data) return;
+    const identity = saves.viewerSlot ?? null;
     const unknownGuest = identity === null;
     const guest = unknownGuest || identity !== slot;
     if (!unknownGuest && guest && (fresh || !data.stateJson)) {
@@ -2671,6 +2725,7 @@ export function App() {
     }
     setStartError("");
     setStartConfirmReset(null);
+    saveBaseRef.current = fresh ? null : data.updatedAt;
     guestRef.current = guest;
     setGuestMode(guest);
     unknownGuestRef.current = unknownGuest;
@@ -2699,6 +2754,8 @@ export function App() {
     dirtyRef.current = false;
     dirtyVersionRef.current = 0;
     savedVersionRef.current = 0;
+    saveBaseRef.current = null;
+    unconfirmedSavesRef.current = [];
     loadedRef.current = true;
     startGame(true, slot);
     saveSoon();
@@ -2836,7 +2893,8 @@ export function App() {
     g.quests = freshQuests(g.day, g.tasksDone);
     // 股價每日波動：營收、滿意度、分店數與隨機市場情緒
     if (g.company.stage !== "private") {
-      const drift = (g.satisfaction - 68) / 900 + (g.branches.length - 2) * 0.004
+      const drift = (g.satisfaction - 68) / 900 + Math.min(0.01, (g.branches.length - 2) * 0.004)
+        + priceReversion(g.company.sharePrice, g.company.stage, g.branches.length, g.company.sharesOutstanding)
         + (g.pr.reputation - 60) / 2500 + (g.pr.investorInterest - 30) / 4000
         - g.pr.pendingNegative.length * 0.008
         + (Math.random() - 0.46) * 0.05;
@@ -3369,7 +3427,13 @@ export function App() {
     },
     onAdjustWage: (id: number, delta: number) => {
       const st = staffById(id); if (!st) return;
-      st.wage = Math.max(200, (st.wage ?? 450) + delta);
+      const floor = wageFloor(branchRegionalWage(BRANCHES.find((b) => b.id === st.branchId)?.dailyIncome ?? BRANCHES[0]!.dailyIncome));
+      if (delta < 0 && (st.wage ?? 450) <= floor) {
+        toast(`${st.name} 的日薪已在當地最低標準 ${fmt(floor)}，不能再調降。`);
+        return;
+      }
+      if (delta < 0) delta = Math.max(delta, floor - (st.wage ?? 450));
+      st.wage = (st.wage ?? 450) + delta;
       st.mood = Math.max(10, Math.min(100, st.mood + (delta > 0 ? 6 : -12)));
       if (delta > 0) st.lastRaiseDay = gameRef.current.day;
       toast(delta > 0
@@ -3397,7 +3461,7 @@ export function App() {
     onAssignShift: (id: number, shift: "morning" | "evening" | "off") => {
       const g2 = gameRef.current;
       const st = staffById(id); if (!st) return;
-      setPost(st, st.branchId === "taipei-hq" && shift !== "off" ? hqInstitutionalShift(g2, st) : shift, g2.day);
+      postStaff(st, st.branchId === "taipei-hq" && shift !== "off" ? hqInstitutionalShift(g2, st) : shift);
       endRest(id);
       sceneRef.current?.setStaff(staffModes());
       toast(`${st.name} 已排班：${staffShiftLabel(st, g2.day)}，回崗位值班。`);
@@ -3617,12 +3681,13 @@ export function App() {
         st.performance = Math.max(0, (st.performance ?? staffPerformance(st)) - 5);
         toast(`對 ${st.name} 書面警告（累計警告 ${st.warnings} 次）：正式記錄在案，再犯可能停職或開除。`);
       } else {
+        noteWorked(st);
         suspendToday(st, g2.day);
         st.mood = Math.max(10, st.mood - 12);
         st.energy = 100;
         endRest(id);
         sceneRef.current?.setStaff(staffModes());
-        toast(`讓 ${st.name} 停職一天反省（累計警告 ${st.warnings} 次），今天不支薪，${(st.restUntilDay ?? 0) > g2.day ? "之後接著休假，結束後" : "明天"}自動${st.leaveReturnShift === "off" ? "回到備用" : "回原班別"}，記得安排其他人補位。`);
+        toast(`讓 ${st.name} 停職一天反省（累計警告 ${st.warnings} 次），${todayRef.current.worked.includes(workedKey(st)) ? "今天已上班，薪水照付" : "今天不支薪"}，${(st.restUntilDay ?? 0) > g2.day ? "之後接著休假，結束後" : "明天"}自動${st.leaveReturnShift === "off" ? "回到備用" : "回原班別"}，記得安排其他人補位。`);
       }
       beep(240, 0.16, "sawtooth", 0.04);
       saveSoon(); bump();
@@ -3641,6 +3706,7 @@ export function App() {
           st.mood = Math.max(10, st.mood - 9);
           st.performance = Math.max(0, (st.performance ?? staffPerformance(st)) - 5);
         } else {
+          noteWorked(st);
           suspendToday(st, g2.day);
           st.mood = Math.max(10, st.mood - 12);
           st.energy = 100;
@@ -3737,8 +3803,8 @@ export function App() {
     g2.company.employeeSharePool += 500;
     g2.company.totalRaised += raised;
     g2.money += raised;
-    g2.company.sharePrice = Math.max(2, Math.round(g2.company.sharePrice * 0.97 * 100) / 100);
-    toast(`增發股份 ${shares.toLocaleString()} 股，募資 ${fmt(raised)} 擴大經營；股價短期小幅回落，員工持股池 +500 股。`);
+    g2.company.sharePrice = Math.max(2, Math.round(g2.company.sharePrice * issuePriceFactor(shares, g2.company.sharesOutstanding) * 100) / 100);
+    toast(`增發股份 ${shares.toLocaleString()} 股，募資 ${fmt(raised)} 擴大經營；股數變多，股價回落到 ${fmt(g2.company.sharePrice)}，員工持股池 +500 股。`);
     saveSoon(); bump();
   };
   const buybackShares = () => {
@@ -3949,6 +4015,15 @@ export function App() {
   }, [meal?.stage, mode]);
 
   // ---- branches: manage + visit ----
+  // 今天已經上過班的人，打烊前停職或改成備用，當天薪水照付。
+  const noteWorked = (st: Staff): void => {
+    const key = workedKey(st);
+    if (hasWorkedToday(st.shift, clockRef.current) && !todayRef.current.worked.includes(key)) todayRef.current.worked.push(key);
+  };
+  const postStaff = (st: Staff, shift: Shift): void => {
+    if (shift === "off") noteWorked(st);
+    setPost(st, shift, gameRef.current.day);
+  };
   const branchSetting = useCallback((id: string): BranchSetting =>
     gameRef.current.branchSettings[id] ?? { price: 1, staff: STAFF_PER_BRANCH, promo: false, renovation: 0 }, []);
   const branchRoster = useCallback((id: string) =>
@@ -4225,22 +4300,20 @@ export function App() {
     toast(`品質巡視勘查完成（第 ${g.day} 天）：全新廠區品檢分數 ${score} 分・不良率 ${defectRate}%・測試部平均能力 ${Math.round(testerSkill)}。${score >= 85 ? "品質優秀，客人信心上升，滿意度 +2！" : score >= 70 ? "品質穩定，持續追蹤改善。" : "品質待加強，建議培訓測試部員工。"}從大門往北走進生產大樓巡視五部門，物流區 CIS 車隊、空運與貨櫃正把商品送往 ${g.branches.length} 間分店。`);
     saveSoon(); bump();
   };
-  const dispatchLogistics = (mode: "road" | "air" | "container") => {
+  const logisticsQuote = (mode: LogisticsMode) => logisticsPlan(mode, INITIAL_PRODUCTS, gameRef.current.stock);
+  const dispatchLogistics = (mode: LogisticsMode) => {
     const g = gameRef.current;
-    const def = {
-      road: { label: "陸運車隊", cost: 6000, restock: 4, desc: "CIS 運輸車從獨立製造廠出發，送往台灣各分店" },
-      air: { label: "空運貨機", cost: 18000, restock: 8, desc: "G-Dragon AIR 貨機空運平板包裝到亞洲與大洋洲分店" },
-      container: { label: "貨櫃海運", cost: 12000, restock: 12, desc: "CIS 貨櫃經貨櫃區裝櫃海運到歐洲與美洲分店" },
-    }[mode];
-    if (g.money < def.cost) { toast(`資金不足，${def.label}調度需要 ${fmt(def.cost)}。`); return; }
-    g.money -= def.cost;
+    const quote = logisticsQuote(mode);
+    const label = LOGISTICS_LABEL[mode];
+    if (!quote.lines.length) { toast(`目前沒有庫存低於 ${LOGISTICS_LOW_STOCK} 件的商品，不需要調度。`); return; }
+    if (g.money < quote.total) { toast(`資金不足，${label}這一趟連同貨款需要 ${fmt(quote.total)}。`); return; }
+    g.money -= quote.total;
     g.logisticsRuns = { ...g.logisticsRuns, [mode]: g.logisticsRuns[mode] + 1 };
-    const low = INITIAL_PRODUCTS.filter((pr) => (g.stock[pr.id] ?? 0) < 14);
-    for (const pr of low.slice(0, 8)) g.stock[pr.id] = (g.stock[pr.id] ?? 0) + def.restock;
+    for (const line of quote.lines) g.stock[line.id] = (g.stock[line.id] ?? 0) + line.qty;
     g.satisfaction = Math.min(100, g.satisfaction + 1);
     addXp(8);
     gameAudio.sfx("truckHorn");
-    toast(`${def.label}出發！${def.desc}（共 ${g.branches.length} 間分店），花費 ${fmt(def.cost)}，低庫存商品已補貨，滿意度 +1。累計調度：陸運 ${g.logisticsRuns.road}・空運 ${g.logisticsRuns.air}・貨櫃 ${g.logisticsRuns.container} 次。`);
+    toast(`${label}出發！${quote.lines.length} 項低庫存商品共補 ${quote.units} 件，貨款 ${fmt(quote.goods)}＋運費 ${fmt(quote.fee)}＝${fmt(quote.total)}，滿意度 +1。累計調度：陸運 ${g.logisticsRuns.road}・空運 ${g.logisticsRuns.air}・貨櫃 ${g.logisticsRuns.container} 次。`);
     saveSoon(); bump();
   };
   const hqDeptAction = (deptId: string) => {
@@ -4435,7 +4508,7 @@ export function App() {
         : eveningIds.has(st.id) ? "evening" : "off";
       if (offKind(st, g.day) === "leave" || offKind(st, g.day) === "suspended") continue;
       if (st.shift !== next) {
-        setPost(st, next, g.day);
+        postStaff(st, next);
         endRest(st.id);
         changed = true;
       }
@@ -4504,7 +4577,7 @@ export function App() {
           Number(soleRole(a)) - Number(soleRole(c))
           || Number(a.role === "manager") - Number(c.role === "manager")
           || (a.performance ?? 70) - (c.performance ?? 70))[0];
-        if (cand) { setPost(cand, "off", g.day); endRest(cand.id); reduced += 1; }
+        if (cand) { postStaff(cand, "off"); endRest(cand.id); reduced += 1; }
       }
       if (!reduced) {
         toast(`${b.city}店每班已是最精簡 6 人（守關鍵崗位），不能再縮減。`);
@@ -5985,7 +6058,7 @@ export function App() {
 
   panelRef.current = panel;
   heldRef.current = paused || panel !== null || showHelp || incident !== null || bottleneckOpen || confirmAction !== null
-    || mystery?.phase === "report" || rescue !== null || closedDay;
+    || mystery?.phase === "report" || rescue !== null || closedDay || saveConflict !== null;
   workstationRef.current = workstation;
   zoneIdRef.current = zoneId;
   const openNotices = () => { navigatePanel("notices"); setNoticeUnread(0); };
@@ -6641,7 +6714,7 @@ export function App() {
                     const st = g.staff.find((x) => x.id === id)!;
                     // 總部無晚班：總部員工只能依混搭制度排班（9-18，
                     // 客服 9-21 輪班）或休假，不能排分店早／晚班。
-                    setPost(st, st.branchId === "taipei-hq" && shift !== "off" ? hqInstitutionalShift(g, st) : shift, g.day);
+                    postStaff(st, st.branchId === "taipei-hq" && shift !== "off" ? hqInstitutionalShift(g, st) : shift);
                     endRest(id);
                     sceneRef.current?.setStaff(staffModes());
                     toast(st.branchId === "taipei-hq" && shift !== "off"
@@ -6656,9 +6729,9 @@ export function App() {
                       if (!st) continue;
                       if (st.branchId === "taipei-hq") {
                         hqCount += 1;
-                        setPost(st, shift === "off" ? "off" : hqInstitutionalShift(g, st), g.day);
+                        postStaff(st, shift === "off" ? "off" : hqInstitutionalShift(g, st));
                       } else {
-                        setPost(st, shift, g.day);
+                        postStaff(st, shift);
                       }
                       endRest(id);
                     }
@@ -7038,26 +7111,27 @@ export function App() {
                         {g.factoryQuality && <>最近品質巡視：第 {g.factoryQuality.day} 天・品檢 {g.factoryQuality.score} 分・不良率 {g.factoryQuality.defectRate}%。</>}
                       </p>
                       {([
-                        ["road", "陸運車隊", "CIS 運輸車送往台灣分店", 6000],
-                        ["air", "空運貨機", "G-Dragon AIR 送往亞洲・大洋洲分店", 18000],
-                        ["container", "貨櫃海運", "CIS 貨櫃送往歐洲・美洲分店", 12000],
-                      ] as const).map(([mode, label, desc, cost]) => (
+                        ["road", "陸運車隊", "每項補 4 件，運費便宜"],
+                        ["air", "空運貨機", "每項補 8 件，貨款 92 折"],
+                        ["container", "貨櫃海運", "每項補 12 件，貨款 85 折"],
+                      ] as const).map(([mode, label, desc]) => { const quote = logisticsQuote(mode); return (
                         <div key={mode} className="flex items-center gap-3 rounded-xl bg-slate-50 p-3 ring-1 ring-slate-200">
                           <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#17171c] text-[#f5c542]"><Truck size={19} /></span>
                           <div className="min-w-0 flex-1">
                             <div className="font-black text-slate-800">{label}
                               <span className="ml-1.5 text-xs font-bold text-slate-500">累計 {g.logisticsRuns[mode]} 次</span>
                             </div>
-                            <div className="text-xs leading-relaxed text-slate-500">{desc}・補貨低庫存商品・滿意度 +1</div>
+                            <div className="text-xs leading-relaxed text-slate-500">{desc}・滿意度 +1<br />{quote.lines.length
+                              ? <>本趟 {quote.lines.length} 項 {quote.units} 件：貨款 {fmt(quote.goods)}＋運費 {fmt(quote.fee)}</> : "目前沒有低庫存商品"}</div>
                           </div>
-                          <button type="button" disabled={g.money < cost}
-                            aria-label={`調度${label}送貨到全部分店，花費 ${fmt(cost)}`}
+                          <button type="button" disabled={!quote.lines.length || g.money < quote.total}
+                            aria-label={`調度${label}補貨，貨款加運費 ${fmt(quote.total)}`}
                             onClick={() => dispatchLogistics(mode)}
                             className="shrink-0 rounded-xl bg-[#0a7a5c] px-3 py-2.5 text-sm font-black text-white disabled:bg-slate-300 disabled:text-slate-500">
-                            出發 {fmt(cost)}
+                            出發 {fmt(quote.total)}
                           </button>
                         </div>
-                      ))}
+                      ); })}
                     </div>)}
                 </div>
                 );
@@ -8651,6 +8725,43 @@ export function App() {
           </div>
         </div>
       )}
+      {saveConflict && (() => {
+        const mine = gameRef.current;
+        const remote = saveConflict.remote;
+        const canOverwrite = !guestRef.current
+          && (!remote || (mine.day >= remote.day && mine.branches.length >= remote.branchCount));
+        return (
+          <div className="absolute inset-0 z-[60] flex items-center justify-center bg-black/60 px-4">
+            <div className="max-h-[88dvh] w-full max-w-md overflow-y-auto rounded-3xl bg-white p-5 shadow-2xl" role="alertdialog" aria-label="存檔已在別處更新">
+              <h2 className="text-lg font-black text-[#17171c]">存檔已在別處更新</h2>
+              <p className="mt-2 text-sm leading-relaxed text-slate-600">
+                另一台裝置或分頁已經存過這份遊戲。為了不互相蓋掉，這裡已停止存檔，請選一份繼續。
+              </p>
+              <div className="mt-3 grid gap-2 text-sm font-bold text-slate-700">
+                <p className="rounded-xl bg-slate-100 px-3 py-2">已存的那份：{remote
+                  ? <>第 {remote.day} 天・{remote.branchCount} 間店・{fmt(remote.money)}<br />{new Date(remote.updatedAt).toLocaleString("zh-TW", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" })} 存檔</>
+                  : "已被重新開始，目前沒有存檔"}</p>
+                <p className="rounded-xl bg-slate-100 px-3 py-2">這裡的：第 {mine.day} 天・{mine.branches.length} 間店・{fmt(mine.money)}</p>
+              </div>
+              <button type="button" onClick={() => window.location.reload()}
+                className="mt-4 min-h-12 w-full rounded-2xl bg-[#17171c] py-3 text-sm font-black text-white">載入已存的那份（建議）</button>
+              {canOverwrite && (
+                <button type="button" onClick={() => {
+                  setSaveConflict(null);
+                  overwriteSaveRef.current = true;
+                  dirtyVersionRef.current += 1;
+                  dirtyRef.current = true;
+                  void requestSaveNow().then((ok) => toast(ok ? "已改用這裡的進度，另一份已備份。" : "還沒存成功，請再試一次。"));
+                }}
+                  className="mt-2 min-h-12 w-full rounded-2xl bg-slate-200 py-3 text-sm font-black text-slate-700">改用這裡的進度（另一份會先備份）</button>
+              )}
+              {!canOverwrite && !guestRef.current && (
+                <p className="mt-2 text-xs leading-relaxed text-slate-500">這裡的進度比較舊，不能蓋掉已存的那份。</p>
+              )}
+            </div>
+          </div>
+        );
+      })()}
       {confirmAction && (
         <div className="absolute inset-0 z-50 flex items-center justify-center bg-black/50 px-4">
           <div className="w-full max-w-md rounded-3xl bg-white p-5 shadow-2xl" role="alertdialog" aria-label={confirmAction.title}>

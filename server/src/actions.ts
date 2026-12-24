@@ -74,7 +74,8 @@ function summarize(stateJson: string): SaveSummary {
       // headcount the player will actually see. Old saves with the
       // 10-per-department HQ roster are trimmed to 6 per department by
       // the client on load; count the trimmed total here too.
-      staffCount: Math.min(6000, staff.length
+      // Current saves (staffVersion 11+) are loaded exactly as saved.
+      staffCount: Math.min(6000, staff.length && finiteNumber(s.staffVersion, 0) >= 11 ? staff.length : staff.length
         ? (() => {
             const hqCount = staff.filter(
               (m) => (m as Record<string, unknown> | null)?.branchId === "taipei-hq").length;
@@ -100,6 +101,9 @@ async function readMainSave(ctx: Ctx, slot: SaveSlot) {
   return rows[0] ?? null;
 }
 
+const moreProgress = (a: SaveSummary, b: SaveSummary): boolean =>
+  a.branchCount > b.branchCount || (a.branchCount === b.branchCount && a.day > b.day);
+
 async function pushBackup(ctx: Ctx, slot: SaveSlot, stateJson: string, reason: string) {
   const db = ctx.db<typeof schema>();
   const latest = await db
@@ -111,13 +115,42 @@ async function pushBackup(ctx: Ctx, slot: SaveSlot, stateJson: string, reason: s
   if (latest[0]?.stateJson === stateJson) return;
   await db.insert(schema.saveBackups).values({ slot, stateJson, reason, updatedAt: new Date() });
   const all = await db
-    .select({ id: schema.saveBackups.id })
+    .select()
     .from(schema.saveBackups)
     .where(eq(schema.saveBackups.slot, slot))
     .orderBy(desc(schema.saveBackups.id));
-  const stale = all.slice(MAX_BACKUPS).map((r) => r.id);
+  if (all.length <= MAX_BACKUPS) return;
+  // Never age out the most-progressed backup or the latest manual reset:
+  // those are the ones a player needs after losing a save. The remaining
+  // places go to the newest backups.
+  const keep = new Set<number>();
+  const scored = all.map((row) => ({ id: row.id, summary: summarize(row.stateJson) }));
+  const best = scored.reduce((a, b) => moreProgress(b.summary, a.summary) ? b : a);
+  keep.add(best.id);
+  const lastReset = all.find((row) => row.reason === "reset");
+  if (lastReset) keep.add(lastReset.id);
+  for (const row of all) {
+    if (keep.size >= MAX_BACKUPS) break;
+    keep.add(row.id);
+  }
+  const stale = all.filter((row) => !keep.has(row.id)).map((row) => row.id);
   if (stale.length) {
     await db.delete(schema.saveBackups).where(inArray(schema.saveBackups.id, stale));
+  }
+}
+
+// Periodic rollback point (at most one per 15 min), so repeated saves or a
+// stale tab retrying every minute cannot flush the older backups out.
+async function pushPeriodicBackup(ctx: Ctx, slot: SaveSlot, stateJson: string, reason: string) {
+  const db = ctx.db<typeof schema>();
+  const latest = await db
+    .select({ updatedAt: schema.saveBackups.updatedAt })
+    .from(schema.saveBackups)
+    .where(eq(schema.saveBackups.slot, slot))
+    .orderBy(desc(schema.saveBackups.id))
+    .limit(1);
+  if (Date.now() - (latest[0]?.updatedAt.getTime() ?? 0) >= AUTOSAVE_BACKUP_MS) {
+    await pushBackup(ctx, slot, stateJson, reason);
   }
 }
 
@@ -141,23 +174,21 @@ async function bestBackup(ctx: Ctx, slot: SaveSlot): Promise<z.infer<typeof back
       reason: row.reason,
       summary,
     };
-    if (
-      !best ||
-      summary.branchCount > best.summary.branchCount ||
-      (summary.branchCount === best.summary.branchCount && summary.day > best.summary.day)
-    ) {
-      best = candidate;
-    }
+    if (!best || moreProgress(summary, best.summary)) best = candidate;
   }
   return best;
 }
 
+// updatedAt doubles as the save's version (see baseUpdatedAt), so it must
+// always move forward, even for two writes in the same millisecond.
 async function writeMainSave(ctx: Ctx, slot: SaveSlot, stateJson: string) {
   const db = ctx.db<typeof schema>();
-  const now = new Date();
   const id = SLOT_ROW_ID[slot];
-  const existing = await db.select().from(schema.gameSave).where(eq(schema.gameSave.id, id)).limit(1);
-  if (existing[0]) {
+  const existing = await db.select({ updatedAt: schema.gameSave.updatedAt })
+    .from(schema.gameSave).where(eq(schema.gameSave.id, id)).limit(1);
+  const last = existing[0]?.updatedAt;
+  const now = new Date(Math.max(Date.now(), (last?.getTime() ?? 0) + 1));
+  if (last) {
     await db.update(schema.gameSave).set({ stateJson, updatedAt: now }).where(eq(schema.gameSave.id, id));
   } else {
     await db.insert(schema.gameSave).values({ id, stateJson, updatedAt: now });
@@ -212,7 +243,7 @@ function requireOwnSlot(ctx: Ctx, slot: SaveSlot): void {
   }
 }
 
-const MAX_STATE_JSON_CHARS = 2000000;
+const MAX_STATE_JSON_CHARS = 4000000;
 
 // Reject primitive/array/corrupt states before they can replace a real
 // save. The client performs the full field-by-field sanitisation; the
@@ -277,16 +308,29 @@ export const Actions = {
     },
   }),
   saveGame: defineAction({
-    description: "把進度存進指定的存檔格（Sunny 或 Hu，互不影響）；進度倒退的存檔會被擋下並保留原存檔。",
-    request: z.object({ slot: slotSchema, stateJson: z.string().min(2).max(MAX_STATE_JSON_CHARS) }),
+    description: "把進度存進指定的存檔格（Sunny 或 Hu，互不影響）；進度倒退，或載入後已被其他裝置更新過的存檔會被擋下並保留原存檔。",
+    request: z.object({
+      slot: slotSchema,
+      stateJson: z.string().min(2).max(MAX_STATE_JSON_CHARS),
+      // The updatedAt this session loaded or last saved (null = the slot was
+      // empty). Omitted by clients from before this check existed.
+      baseUpdatedAt: z.string().nullable().optional(),
+      // The player saw both versions and chose to keep this one.
+      overwrite: z.boolean().optional(),
+    }),
     response: z.object({ ok: z.boolean(), updatedAt: z.string() }),
     async handler(ctx, args) {
       // Sunny/Hu may manually save the other player's slot after the UI
       // confirmation; unknown share-link viewers may never write.
-      requireKnownPlayer(ctx);
+      const mine = requireKnownPlayer(ctx);
       validateGameStateJson(args.stateJson);
-      const db = ctx.db<typeof schema>();
       const current = await readMainSave(ctx, args.slot);
+      const conflict = args.baseUpdatedAt !== undefined
+        && (current?.updatedAt.toISOString() ?? null) !== args.baseUpdatedAt;
+      if (conflict && !(args.overwrite && mine === args.slot)) {
+        throw new Error(`存檔衝突：${SLOT_LABEL[args.slot]} 的存檔已在其他裝置或分頁更新過，這次沒有寫入，原存檔已保留。`);
+      }
+      if (conflict && current) await pushBackup(ctx, args.slot, current.stateJson, "conflict-overwrite");
       if (current) {
         const cur = summarize(current.stateJson);
         const next = summarize(args.stateJson);
@@ -294,22 +338,12 @@ export const Actions = {
         // goes backwards is a stale session or an unloaded default state —
         // refuse it so it cannot wipe real progress.
         if (next.branchCount < cur.branchCount || next.day < cur.day) {
-          await pushBackup(ctx, args.slot, current.stateJson, "regression-guard");
+          await pushPeriodicBackup(ctx, args.slot, current.stateJson, "regression-guard");
           throw new Error(
             `存檔保護：${SLOT_LABEL[args.slot]} 這份進度（第 ${next.day} 天・${next.branchCount} 間分店）比已保存的存檔（第 ${cur.day} 天・${cur.branchCount} 間分店）舊，已保留原存檔，請重新整理後繼續經營。`,
           );
         }
-        // Periodic rollback point (at most one autosave backup per 15 min).
-        const latest = await db
-          .select()
-          .from(schema.saveBackups)
-          .where(eq(schema.saveBackups.slot, args.slot))
-          .orderBy(desc(schema.saveBackups.id))
-          .limit(1);
-        const lastAt = latest[0]?.updatedAt.getTime() ?? 0;
-        if (Date.now() - lastAt >= AUTOSAVE_BACKUP_MS) {
-          await pushBackup(ctx, args.slot, current.stateJson, "autosave");
-        }
+        await pushPeriodicBackup(ctx, args.slot, current.stateJson, "autosave");
       }
       const now = await writeMainSave(ctx, args.slot, args.stateJson);
       ctx.invalidateQueries();
