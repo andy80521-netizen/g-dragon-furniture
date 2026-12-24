@@ -14,7 +14,7 @@ import {
   deliveryBatchCost, deliverySeparateCost, HQ_DEPARTMENTS, HQ_OPS_COST_PER_PERSON_DAY,
   HQ_STAFF_COUNT, HQ_STAFF_PER_DEPT, hqDeptOpsCostPerDay, hqDeptOutputPerDay,
   hqDeptPayrollPerDay, hqShiftForSlot, shiftOnDuty,
-  BREAK_DUE_ENERGY, BREAK_DUE_WORKED_MINUTES, BREAK_URGENT_ENERGY,
+  BREAK_DUE_ENERGY, BREAK_DUE_WORKED_MINUTES,
   ENERGY_DRAIN_PER_MINUTE, HALF_DAY_ENERGY_LOSS_CAP, REST_MAX_MINUTES,
   REST_MIN_MINUTES, REST_RECOVERY_PER_MINUTE, REST_ROOM_CAPACITY,
   REST_TARGET_ENERGY, halfDayKeyOf, halfDayLabelOf, staffPostKey,
@@ -46,7 +46,7 @@ import {
   NIGHT_RESTOCK, branchDailyUnits, branchStockFactor, drainStock, loadStaffMode, saveStaffMode, STAFF_MODE_TEXT, LOGISTICS_LABEL, LOGISTICS_LOW_STOCK, logisticsPlan, issuePriceFactor, priceReversion, type LogisticsMode, questReward, questTarget, renovationCost, RESCUE, starNeeds, stockFactor,
   loadChallenge, loadDayProgress, localPromoCost,
   openCostMultiplier, panelLock, priceTraffic, promoLift, promoStaffFit, repeatFactor, rescueOptions,
-  hqRepresentative, rollChallenge, saveChallenge, saveDayProgress, seasonDemand, seasonOf,
+  hqRepresentative, restNotice, rollChallenge, saveChallenge, saveDayProgress, seasonDemand, seasonOf,
   type BottleneckId, type BranchStars, type ChallengeState, type DayStamp, type RescueOption, type TodayStats,
 } from "./game/gameplay";
 import {
@@ -1232,8 +1232,7 @@ export function App() {
   const restStartedRef = useRef<Map<number, number>>(new Map());
   const restPriorityRef = useRef<Set<number>>(new Set());
   // 疲勞／輪休通知節流：多人先後輪休只彙總成一則，避免整天洗版。
-  const tiredToastRef = useRef({ lastTick: -100000, pending: 0, firstName: "" });
-  const restWaitToastRef = useRef({ lastTick: -100000 });
+  const restToastRef = useRef({ lastTick: -999, key: "" });
   const interactCooldownRef = useRef<Map<string, number>>(new Map());
   const taskRef = useRef<RoleTaskDef | null>(null);
   const saveTimerRef = useRef<number | null>(null);
@@ -2274,31 +2273,20 @@ export function App() {
         }
         s.mood = Math.max(20, Math.min(100, s.mood + (g.satisfaction - s.mood) * 0.004));
       }
-      const rotation = scheduleRestRotation();
+      scheduleRestRotation();
+      // 休息通知只講三件事：誰在休息、共幾位、原崗位有沒有人。名單有變才通知，最多每 180 個遊戲分鐘一次
       const isLocalStaff = (st: Staff) => st.branchId === g.branchId ||
         (g.branchId === "taipei" && (st.branchId === "taipei-factory" || st.branchId === "taipei-hq"));
-      const localAdmitted = rotation.admitted.filter(isLocalStaff);
-      const localWaiting = rotation.waiting.filter(isLocalStaff);
-      if (localAdmitted.length > 0) {
-        const tt = tiredToastRef.current;
-        tt.pending += localAdmitted.length;
-        if (!tt.firstName) tt.firstName = localAdmitted[0]?.name ?? "";
-        // 最多每 180 個遊戲分鐘彙總通知一次輪休，不逐人洗版。
-        if (tickCountRef.current - tt.lastTick >= 180) {
-          toast(`員工輪流休息：${tt.firstName}${tt.pending > 1 ? ` 等 ${tt.pending} 位` : ""}本店員工已去休息室（本店休息室 ${restRoomCount(g.branchId)}/${REST_ROOM_CAPACITY} 人），每個崗位都有人留守或代班${localWaiting.length ? `；另有 ${localWaiting.length} 人排隊等下一輪` : ""}。半天體力最多損失 ${HALF_DAY_ENERGY_LOSS_CAP} 點。`);
-          tt.lastTick = tickCountRef.current;
-          tt.pending = 0;
-          tt.firstName = "";
-        }
-      }
-      // 佇列等太久（體力已低或連續值班過久）才提醒一次，說明是
-      // 休息室額滿／崗位留守保護造成的排隊，不是員工被遺忘。
-      const longWaiting = localWaiting.filter((st) =>
-        st.energy <= BREAK_URGENT_ENERGY || (st.workedSinceBreak ?? 0) >= 240);
-      if (longWaiting.length > 0 &&
-          tickCountRef.current - restWaitToastRef.current.lastTick >= 360) {
-        restWaitToastRef.current.lastTick = tickCountRef.current;
-        toast(`輪休排隊中：${longWaiting[0]?.name ?? ""} 等 ${localWaiting.length} 位本店員工等休息（本店休息室 ${restRoomCount(g.branchId)}/${REST_ROOM_CAPACITY} 人、每個崗位需留守 1 人），有人休息回來就自動輪到他們；等待期間體力消耗仍受半天 ${HALF_DAY_ENERGY_LOSS_CAP} 點上限保護。`);
+      const restingHere = g.staff.filter((st) => isLocalStaff(st) && restingRef.current.has(st.id));
+      const restKey = restingHere.map((st) => st.id).join();
+      const rt = restToastRef.current;
+      if (restingHere.length > 0 && restKey !== rt.key && tickCountRef.current - rt.lastTick >= 180) {
+        const present = (st: Staff | undefined) => st !== undefined && shiftOnDuty(st.shift, hour) && !restingRef.current.has(st.id);
+        const empty = restingHere.filter((st) => !present(g.staff.find((x) => x.id === restCoverRef.current.get(st.id))) &&
+          !g.staff.some((x) => x.id !== st.id && staffPostKey(x) === staffPostKey(st) && present(x)));
+        toast(restNotice(restingHere.map((st) => st.name), [...new Set(empty.map(postLabelOf))]));
+        rt.lastTick = tickCountRef.current;
+        rt.key = restKey;
       }
       // 員工行為巡查：定期列出認真（績效>=90）或偷懶（績效<=70 且
       // 不是體力不支）的本店值班員工，通知可點選直達人事獎懲。
@@ -6823,9 +6811,7 @@ export function App() {
                     } else {
                       const result = tryStartRest(st);
                       if (result.ok) {
-                        toast(result.cover
-                          ? `${st.name} 去休息室休息（${restRoomCount(st.branchId)}/${REST_ROOM_CAPACITY} 人），${result.cover.name} 代班留守${postLabelOf(st)}崗位，確保崗位有人。`
-                          : `${st.name} 去休息室休息（${restRoomCount(st.branchId)}/${REST_ROOM_CAPACITY} 人），${postLabelOf(st)}崗位仍有同事留守。`);
+                        toast(`${st.name} 去休息，${postLabelOf(st)}崗位${result.cover ? `由 ${result.cover.name} 代班` : "有人"}`);
                       } else {
                         if (result.reason !== "offduty")
                           restPriorityRef.current.add(id);

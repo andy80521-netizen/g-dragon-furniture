@@ -7,7 +7,9 @@ import * as THREE from "three";
 import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
 import { Crowd, type CrowdLook } from "./crowd";
 import { makeStaffHat } from "./staffHats";
-import { loadStaffModels, makeUniformPerson, STAFF_HAIR_FEMALE, STAFF_HAIR_MALE, type StaffLook, type UniformPerson } from "./uniform";
+import { planRest, planWork, reachableGuest, type Guest, type WorkStep } from "./staffWork";
+import { batchStatic, staticSolidMaterial } from "./staticBatch";
+import { loadStaffModels, makeUniformPerson, pumpStaffModels, STAFF_HAIR_FEMALE, STAFF_HAIR_MALE, type StaffLook, type UniformPerson } from "./uniform";
 import { staffAppearance, type StaffAppearance } from "./gameplay";
 import { INTERACTABLES, MAP_SCALE, ZONES, zoneAt, type WeatherKind, type ZoneId } from "./data";
 
@@ -113,7 +115,7 @@ interface Person {
   accessories?: Record<string, THREE.Group>;
   accessoryBuilders?: Record<string, () => THREE.Group>;
   // 店員的寫實模型才有：換職位帽與識別證、關節彎曲、遠近細緻度
-  uniform?: Pick<UniformPerson, "setUniformRole" | "flex" | "setDetail" | "setLook">;
+  uniform?: Pick<UniformPerson, "setUniformRole" | "act" | "gait" | "setDetail" | "setLook">;
   mats?: { shirt: THREE.MeshStandardMaterial; pants: THREE.MeshStandardMaterial;
     skin: THREE.MeshStandardMaterial; hair: THREE.MeshStandardMaterial };
 }
@@ -777,6 +779,7 @@ function makePerson(opts: PersonOpts): Person {
     mats: { shirt: shirtMat, pants: pantsMat, skin: skinMat, hair: hairMat } };
 }
 function animatePerson(p: Person, dt: number, moving: boolean) {
+  if (p.uniform) return; // 店員的姿勢由 staffMotion 每格統一計算
   if (moving) p.walkPhase += dt * 9.5;
   const s = moving ? Math.sin(p.walkPhase) * 0.52 : 0;
   const lerp = (mesh: THREE.Mesh, target: number) => {
@@ -786,7 +789,6 @@ function animatePerson(p: Person, dt: number, moving: boolean) {
   lerp(p.legL, s); lerp(p.legR, -s); lerp(p.armL, -s * 0.75); lerp(p.armR, s * 0.75);
   p.body.position.y = moving ? Math.abs(Math.sin(p.walkPhase)) * 0.05 : 0;
   p.body.rotation.z = moving ? Math.sin(p.walkPhase) * 0.03 : 0;
-  p.uniform?.flex(moving, dt);
 }
 
 // Role outfits worn over the base uniform: security vest + radio, chef hat +
@@ -5274,7 +5276,8 @@ export function createScene(canvas: HTMLCanvasElement, cb: SceneCallbacks): Scen
   let poseBaseY = 0;
   let returnPos: THREE.Vector2 | null = null;
 
-  interface StaffNpc { person: Person; mode: StaffMode; zone: ZoneId; target: THREE.Vector2; path: THREE.Vector2[]; wait: number; id: number; role: string; patrolIdx: number; key: string; female: boolean }
+  interface StaffNpc { person: Person; mode: StaffMode; zone: ZoneId; target: THREE.Vector2; path: THREE.Vector2[]; id: number; role: string; key: string; female: boolean;
+    steps: WorkStep[]; step: WorkStep | null; settled: boolean; doing: number; turn: number; travel: number; held: number; seated: boolean; expecting: boolean; pile: TrashPile | null }
   const STAFF_POOL = 54; // branch representatives (up to 36 rendered; roster unlimited) + factory 10 + 8 HQ department heads
   const staffNpcs: StaffNpc[] = [];
   void loadStaffModels(async () => {
@@ -5297,76 +5300,9 @@ export function createScene(canvas: HTMLCanvasElement, cb: SceneCallbacks): Scen
     const p: Person = { ...model, uniform: model };
     p.group.visible = false;
     scene.add(p.group);
-    staffNpcs.push({ person: p, mode: "off", zone: "entrance", target: new THREE.Vector2(0, 0), path: [], wait: Math.random() * 3, id: i, role: "", patrolIdx: i, key: "", female });
+    staffNpcs.push({ person: p, mode: "off", zone: "entrance", target: new THREE.Vector2(0, 0), path: [], id: i, role: "", key: "", female,
+      steps: [], step: null, settled: false, doing: 0, turn: i, travel: 0, held: 0, seated: false, expecting: false, pile: null });
   }
-  const zoneCenter = (id: ZoneId) => {
-    const zn = ZONES.find((z) => z.id === id) ?? ZONES[10]!;
-    return { zn, cx: (zn.x1 + zn.x2) / 2, cz: (zn.z1 + zn.z2) / 2 };
-  };
-  // Security patrol route: entrance station → living → market → checkout → warehouse
-  const PATROL_POINTS: [number, number][] = [
-    [-18.6, 17.4], [-22.5, 0], [-7.5, 12.6], [7.5, 14.5], [22.5, 14.5], [22.5, 0], [-7.5, -7],
-  ].map((pt): [number, number] => [pt[0]! * MAP_SCALE, pt[1]! * MAP_SCALE]);
-  function staffSpot(npc: StaffNpc): THREE.Vector2 {
-    if (npc.mode === "work") {
-      if (npc.role === "security") {
-        npc.patrolIdx = (npc.patrolIdx + 1) % PATROL_POINTS.length;
-        const [px, pz] = PATROL_POINTS[npc.patrolIdx]!;
-        return new THREE.Vector2(px + (Math.random() - 0.5) * 1.6, pz + (Math.random() - 0.5) * 1.6);
-      }
-      // factory staff work at their department station on the brand-new
-      // factory campus map (rendered coords, hall north wall stations)
-      const FACTORY_X: Record<string, number> = {
-        designer: -50, developer: -35, production: -20, manufacturing: -5, tester: 10,
-      };
-      if (FACTORY_X[npc.role] !== undefined) {
-        return new THREE.Vector2(
-          FACTORY_X[npc.role]! + (Math.random() - 0.5) * 3.4,
-          -259.5 + (Math.random() - 0.5) * 1.6);
-      }
-      // HQ department heads stand in their own department neighbourhood
-      // inside the headquarters office floor (rendered coords)
-      if (npc.role.startsWith("hq")) {
-        const HQ_SPOTS: [number, number][] = [
-          [-142.5, 33.5], [-120.5, 33.5], [-140.5, 41.5], [-111.5, 41.5],
-          [-131.5, 33.5], [-142.5, 51.5], [-109.5, 51.5], [-134, 40.3],
-        ];
-        const spot = HQ_SPOTS[Number(npc.role.slice(2)) % HQ_SPOTS.length]!;
-        return new THREE.Vector2(
-          spot[0] + (Math.random() - 0.5) * 2.6,
-          spot[1] + (Math.random() - 0.5) * 1.4);
-      }
-      // truck driver runs the delivery loop: service counter (check online /
-      // COD orders) -> staging warehouse lane (load logo trucks) -> pickup bays
-      if (npc.role === "driver") {
-        const spots: [number, number][] = [
-          [79.5, 58.4], [126, 57], [79.5, 58.4], [105, 80.7], [126, 57],
-        ];
-        npc.patrolIdx = (npc.patrolIdx + 1) % spots.length;
-        const [px, pz] = spots[npc.patrolIdx]!;
-        return new THREE.Vector2(px + (Math.random() - 0.5) * 2.4, pz + (Math.random() - 0.5) * 1.2);
-      }
-      // chef works inside the kitchen, server behind the queue counter / tables
-      if (npc.role === "chef") return new THREE.Vector2((-8.6 + (Math.random() - 0.5) * 1.6) * MAP_SCALE, 20.82 * MAP_SCALE);
-      if (npc.role === "server") {
-        return Math.random() < 0.65
-          ? new THREE.Vector2((-4.6 + (Math.random() - 0.5) * 1.1) * MAP_SCALE, 20.62 * MAP_SCALE)
-          : new THREE.Vector2((-7.8 + (Math.random() - 0.5) * 2.7) * MAP_SCALE, 17.6 * MAP_SCALE);
-      }
-    }
-    const zoneId = npc.mode === "rest" ? "staff" : npc.zone;
-    const { zn } = zoneCenter(zoneId);
-    const margin = 4.5;
-    // Rejection-sample so staff never target a spot inside furniture
-    // (a classic cause of NPCs pushing against a sofa forever).
-    for (let tries = 0; tries < 10; tries++) {
-      const x = zn.x1 + margin + Math.random() * (zn.x2 - zn.x1 - margin * 2);
-      const z = zn.z1 + margin + Math.random() * (zn.z2 - zn.z1 - margin * 2);
-      if (!insideCollider(x, z, 0.55)) return new THREE.Vector2(x, z);
-    }
-    return new THREE.Vector2((zn.x1 + zn.x2) / 2, (zn.z1 + zn.z2) / 2);
-  }
-
   // Plan a staff route with A* (short hops stay direct inside findPath)
   function setStaffTarget(npc: StaffNpc, target: THREE.Vector2) {
     npc.target = target;
@@ -5423,6 +5359,136 @@ export function createScene(canvas: HTMLCanvasElement, cb: SceneCallbacks): Scen
      "cornerSofa", "rocking", "vanity", "gamingChair", "originHall", "originProcess"].includes(it.id));
   const customers: Customer[] = [];
   const tryOccupied = new Set<string>();
+  // ================= 店員實際在做的工作（內容見 staffWork.ts，只影響畫面） =================
+  const hostOf = new Map<Customer, StaffNpc>(); // 客人正由哪位店員服務
+  const DISPLAYS = INTERACTABLES.filter((it) => ["sofa", "armchair", "bed", "wardrobe", "duvet", "dining", "kidsbed", "plush", "desk", "shelf", "mirror", "lamp",
+    "marketShelf", "cornerSofa", "rocking", "vanity", "gamingChair", "designer"].includes(it.id));
+  const working = (npc: StaffNpc) => staffNpcs.filter((n) => n.mode === npc.mode && (npc.mode === "rest" || n.role === npc.role));
+  const guestSpot = (c: Customer) => (c.state === "walk" ? { x: c.dest.x, z: c.dest.y } : { x: c.person.group.position.x, z: c.person.group.position.z });
+  /** 還沒有店員服務的客人，以及他們大概還會待多久 */
+  function openGuests(): Guest[] {
+    const guests: Guest[] = [];
+    for (const c of customers) {
+      if (hostOf.has(c) || c.mystery) continue;
+      const at = guestSpot(c), pos = c.person.group.position;
+      if (c.state === "browse" || c.state === "try") guests.push({ ...at, kind: "browse", ref: c, left: c.wait });
+      else if (c.state === "walk" && c.lastIn) guests.push({ ...at, kind: "coming", ref: c, left: Math.hypot(at.x - pos.x, at.z - pos.z) / 4.7 + 5 });
+      else if (c.state === "queue" && c.arrived) guests.push({ ...at, kind: "queue", ref: c, left: 60 });
+    }
+    return guests;
+  }
+  let guestCheck = 0;
+  function planFor(npc: StaffNpc): WorkStep[] {
+    const mates = working(npc), rank = Math.max(0, mates.indexOf(npc)), here = npc.person.group.position;
+    if (npc.mode === "rest") return planRest(rank, npc.turn);
+    const guests = openGuests();
+    return planWork(npc.role, {
+      rank, turn: npc.turn, here: { x: here.x, z: here.z }, random: Math.random, guests,
+      displays: DISPLAYS.filter((it) => !tryOccupied.has(it.id)).map((it) => ({ at: { x: it.x, z: it.z }, look: { x: it.x + (it.spot.x - it.x) * 3, z: it.z + (it.spot.z - it.z) * 3 } })),
+      lane: (i) => ({ at: { x: laneX(i % 6), z: 33.3 }, look: { x: laneX(i % 6), z: 38 }, open: i < openLanes, waiting: laneBusy(i) }),
+      diners: patrons.filter((pt) => pt.state === "eat").map((pt) => ({ x: pt.person.group.position.x, z: pt.person.group.position.z })),
+      hqDepartment: npc.role.startsWith("hq") ? Number(npc.role.slice(2)) : 0,
+    });
+  }
+  const laneBusy = (i: number) => i < openLanes && customers.some((c) => c.laneIdx === i && c.arrived);
+  /** 站到客人旁邊：找一個沒有被家具擋住、離自己最近的位置 */
+  function besideGuest(npc: StaffNpc, g: { x: number; z: number }): THREE.Vector2 {
+    const here = npc.person.group.position, from = Math.atan2(here.z - g.z, here.x - g.x);
+    for (const turn of [0, 0.6, -0.6, 1.2, -1.2, 1.9, -1.9, 2.6, -2.6]) for (const r of [1.5, 2.1]) {
+      const x = g.x + Math.cos(from + turn) * r, z = g.z + Math.sin(from + turn) * r;
+      if (!insideCollider(x, z, 0.4)) return new THREE.Vector2(x, z);
+    }
+    return nearestFreePoint(g.x + 1.5, g.z);
+  }
+  function dropGuest(npc: StaffNpc) {
+    for (const [c, host] of hostOf) if (host === npc) hostOf.delete(c);
+  }
+  function resetWork(npc: StaffNpc) { dropGuest(npc); npc.steps = []; npc.step = null; npc.settled = false; npc.seated = false; npc.pile = null; npc.path = []; }
+  function nextStep(npc: StaffNpc) {
+    if (!npc.steps.length) { dropGuest(npc); npc.turn += 1; npc.steps = planFor(npc); }
+    const step = npc.step = npc.steps.shift()!;
+    npc.doing = step.seconds * (0.85 + Math.random() * 0.3); npc.seated = false; npc.expecting = false; npc.travel = 0; npc.settled = !step.at && !step.guest;
+    if (step.guest) {
+      const c = step.guest.ref as Customer;
+      if (hostOf.get(c) === npc) npc.settled = true; else { hostOf.set(c, npc); setStaffTarget(npc, besideGuest(npc, step.guest)); }
+    } else if (step.at) setStaffTarget(npc, new THREE.Vector2(step.at.x, step.at.z));
+  }
+  const guestGone = (step: WorkStep) => {
+    const c = step.guest!.ref as Customer;
+    if (!customers.includes(c)) return true;
+    if (step.guest!.kind === "queue") return c.state !== "queue";
+    const g = guestSpot(c);
+    return !["walk", "browse", "try"].includes(c.state) || Math.hypot(g.x - step.guest!.x, g.z - step.guest!.z) > 2.8;
+  };
+  /** 客人還在走過來：先站著等，走近了才開始招呼 */
+  const expecting = (step: WorkStep, pos: THREE.Vector3) => {
+    const c = step.guest?.ref as Customer | undefined;
+    return c !== undefined && c.state === "walk" && Math.hypot(c.person.group.position.x - pos.x, c.person.group.position.z - pos.z) > 4.5;
+  };
+  const face = (person: Person, x: number, z: number, dt: number) => {
+    const pos = person.group.position, dx = x - pos.x, dz = z - pos.z;
+    if (Math.hypot(dx, dz) < 0.05) return;
+    let diff = Math.atan2(dx, dz) - person.group.rotation.y;
+    diff -= Math.round(diff / (Math.PI * 2)) * Math.PI * 2;
+    person.group.rotation.y += diff * Math.min(1, dt * 6);
+  };
+  /** 走到定位後做事；玩家看不到的路程直接算時間，不找路也不算姿勢 */
+  function workStaff(npc: StaffNpc, dt: number) {
+    if (npc.step?.guest && guestGone(npc.step)) { dropGuest(npc); npc.steps = []; npc.step = null; }
+    if (!npc.step) nextStep(npc);
+    const step = npc.step!, person = npc.person, pos = person.group.position;
+    if (!npc.settled) {
+      const seat = step.act === "sit" || step.act === "sitPhone";
+      const left = Math.hypot(pos.x - npc.target.x, pos.z - npc.target.y), own = person.uniform?.gait().speed ?? 1.7;
+      const unseen = Math.min(Math.hypot(pos.x - playerPos.x, pos.z - playerPos.y), Math.hypot(npc.target.x - playerPos.x, npc.target.y - playerPos.y)) > 55 || !personVisibleAt(pos.x, pos.z);
+      npc.travel += dt;
+      if (unseen) {
+        if (npc.travel < Math.min(20, left / 4)) return;
+        pos.set(npc.target.x, 0, npc.target.y); npc.settled = true;
+      } else if (left > (seat ? 1.9 : 0.95) || npc.path.length > 1) {
+        if (followStaffPath(npc, own * (step.guest ? 1.4 : left > 14 ? 1.3 : 1.04), dt) && left > 0.95 && npc.travel > 1) npc.settled = true;
+        if (npc.travel > 90) npc.settled = true;
+        return;
+      } else {
+        // 最後一小步站到準確位置，手才碰得到桌面
+        if (left > 0.1 && npc.travel < 91 && (seat || !insideCollider(npc.target.x, npc.target.y, 0.3))) {
+          const k = Math.min(1, (0.9 * dt) / left); pos.x += (npc.target.x - pos.x) * k; pos.z += (npc.target.y - pos.z) * k; npc.seated = seat;
+          return;
+        }
+        npc.settled = true;
+      }
+      npc.seated = seat;
+    }
+    if (step.guest) { const g = (step.guest.ref as Customer).person.group.position; face(person, g.x, g.z, dt); }
+    else if (step.look) face(person, step.look.x, step.look.z, dt);
+    if (!person.uniform) {   // 備用的簡單模型：只做雙手忙碌的樣子
+      animatePerson(person, dt, false);
+      for (const [arm, sign] of [[person.armL, 1], [person.armR, -1]] as const) (arm.parent as THREE.Group).rotation.x = -0.85 + sign * Math.sin(elapsed * 5 + npc.id) * 0.3;
+    }
+    npc.expecting = expecting(step, pos);
+    if (npc.expecting) return;
+    npc.doing -= dt;
+    // 客人來結帳時，收銀員放下手邊的雜事
+    if (npc.role === "cashier" && npc.mode === "work" && !["checkoutScan", "bagging", "payment", "handover"].includes(step.act) && npc.doing > 0.4 && laneBusy(Math.max(0, working(npc).indexOf(npc)))) npc.doing = 0.4;
+    // 有客人靠近時，銷售員放下整理的工作去招呼（每格最多看一位銷售員）
+    if (npc.role === "sales" && npc.mode === "work" && !step.guest && frameCount > guestCheck) {
+      guestCheck = frameCount + 12;
+      if (reachableGuest(openGuests(), { x: pos.x, z: pos.z })) { npc.steps = []; npc.doing = 0; }
+    }
+    if (npc.doing <= 0) nextStep(npc);
+  }
+  /** 更新姿勢：看不到的不算，遠的隔幾格算一次 */
+  function poseStaff(npc: StaffNpc, dt: number) {
+    const person = npc.person, u = person.uniform;
+    npc.held += dt;
+    if (!u || !person.group.visible) return;
+    const dx = person.group.position.x - playerPos.x, dz = person.group.position.z - playerPos.y, d = Math.hypot(dx, dz);
+    const behind = d > 9 && dx * Math.sin(lookYaw) + dz * Math.cos(lookYaw) < -2, every = d < 26 ? 1 : d < 50 ? 2 : 4;
+    if (behind || (frameCount + npc.id) % every) return;
+    const chasing = npc.pile !== null;
+    u.act(Math.min(npc.held, 0.5), chasing ? (npc.settled ? "pickup" : null) : npc.settled && !npc.expecting ? npc.step?.act ?? null : null, npc.settled ? null : npc.step?.carry ?? null);
+    npc.held = 0;
+  }
   const SHIRTS = ["#c96f4a", "#7d9b76", "#7d9bb3", "#e3d5c3", "#a86a8a", "#5b7a99", "#d9a441", "#6b7280", "#8a9a5b", "#4a7a8a"];
   let footfallPerMinute = 6;
   // 店內同時最多 100 位客人，每一位都是真的在店裡走動的個體。
@@ -6394,7 +6460,9 @@ export function createScene(canvas: HTMLCanvasElement, cb: SceneCallbacks): Scen
       st.winT = 0; st.winDist = dist;
     }
     const pace = speed * (0.92 + (p.group.id % 5) * 0.04);
-    const step = Math.min(dist, pace * dt);
+    // 店員要先轉身再邁步，不會倒著或橫著滑
+    const facing = p.uniform ? Math.max(0.3, Math.cos(Math.atan2(dx, dz) - p.group.rotation.y)) : 1;
+    const step = Math.min(dist, pace * facing * dt);
     const beforeX = pos.x, beforeZ = pos.z;
     pos.x += (dx / dist) * step;
     pos.z += (dz / dist) * step;
@@ -6423,7 +6491,7 @@ export function createScene(canvas: HTMLCanvasElement, cb: SceneCallbacks): Scen
     let diff = targetAngle - p.group.rotation.y;
     while (diff > Math.PI) diff -= Math.PI * 2;
     while (diff < -Math.PI) diff += Math.PI * 2;
-    p.group.rotation.y += diff * Math.min(1, dt * 10);
+    p.group.rotation.y += diff * Math.min(1, dt * (p.uniform ? 6 : 10));
     animatePerson(p, dt, true);
     return false;
   }
@@ -6433,7 +6501,7 @@ export function createScene(canvas: HTMLCanvasElement, cb: SceneCallbacks): Scen
   function separatePeople() {
     const people: Person[] = [];
     for (const c of customers) if (c.state !== "try") people.push(c.person);
-    for (const npc of staffNpcs) if (npc.mode !== "off" && npc.person.group.visible) people.push(npc.person);
+    for (const npc of staffNpcs) if (npc.mode !== "off" && !npc.seated && npc.person.group.visible) people.push(npc.person);
     for (const patron of patrons) if (patron.state !== "eat") people.push(patron.person);
     const pushed = new Set<Person>();
     // Spatial buckets (2m cells): only neighbours can overlap, so this is
@@ -6577,6 +6645,8 @@ export function createScene(canvas: HTMLCanvasElement, cb: SceneCallbacks): Scen
         }
       } else if (c.state === "browse") {
         animatePerson(c.person, dt, false);
+        const host = hostOf.get(c);
+        if (host?.settled) face(c.person, host.person.group.position.x, host.person.group.position.z, dt); // 有店員服務時面向店員
         c.wait -= dt;
         if (c.wait <= 0) {
           if (c.browsesLeft > 0 && doorsOpen) {
@@ -6681,6 +6751,8 @@ export function createScene(canvas: HTMLCanvasElement, cb: SceneCallbacks): Scen
   let frameMsEma = 16;
   let quality: PerfStats["quality"] = "high";
   let qualityCooldown = 0;
+  const RESOLUTIONS = [0.6, 0.82, 1, 1.25, 1.5]; // 螢幕清晰度分段，一開始用 1
+  let resolution = 2, resolutionCap = RESOLUTIONS.length - 1, smoothFor = 0;
   const perfSample = new Map<number, { x: number; z: number }>();
   let perfMoving = 0;
   let perfPeople = 0;
@@ -6882,25 +6954,33 @@ export function createScene(canvas: HTMLCanvasElement, cb: SceneCallbacks): Scen
       qualityCooldown -= rawDt;
       if (qualityCooldown <= 0) {
         qualityCooldown = 1.2;
+        // 解析度分段調整：夠順才提高清晰度，不順先降一階；升上去又撐不住就記住上限，不來回跳
+        const top = Math.min(RESOLUTIONS.length - 1, resolutionCap), before = resolution;
         if (fpsEma < 24 && quality !== "smooth") {
           quality = "smooth";
-          // Very slow devices: drop resolution further and stop shadow
-          // rendering entirely so taps and NPC movement stay responsive.
-          renderer.setPixelRatio(fpsEma < 14 ? 0.6 : 0.82);
+          resolution = fpsEma < 14 ? 0 : 1;
           sun.castShadow = false;
           camera.far = 560; // cull distant mall geometry on slow devices
           camera.updateProjectionMatrix();
+        } else if (fpsEma < 40) {
+          if (quality === "high") quality = "balanced";
+          if (resolution > 2) { resolutionCap = resolution - 1; resolution -= 1; }
+          smoothFor = 0;
+        } else if (fpsEma > 55) {
+          smoothFor += 1;
+          if (quality !== "high" && smoothFor >= 2) {
+            quality = "high";
+            resolution = Math.max(2, resolution);
+            sun.castShadow = true;
+            camera.far = 1600;
+            camera.updateProjectionMatrix();
+            renderer.shadowMap.needsUpdate = true;
+          } else if (smoothFor >= 3 && resolution < top) { resolution += 1; smoothFor = 0; }
+        } else smoothFor = 0;
+        if (resolution !== before) {
+          renderer.setPixelRatio(Math.min(RESOLUTIONS[resolution]!, Math.max(1, window.devicePixelRatio || 1)));
           resize();
-        } else if (fpsEma < 38 && quality === "high") {
-          quality = "balanced";
-        } else if (fpsEma > 55 && quality !== "high") {
-          quality = "high";
-          renderer.setPixelRatio(1);
-          sun.castShadow = true;
-          camera.far = 1600;
-          camera.updateProjectionMatrix();
-          renderer.shadowMap.needsUpdate = true;
-          resize();
+          qualityCooldown = 3;
         }
       }
       // Sample who is actually moving (for the fluency readout): compare
@@ -7206,6 +7286,8 @@ export function createScene(canvas: HTMLCanvasElement, cb: SceneCallbacks): Scen
           }
           if (nearCust !== customerNear) { customerNear = nearCust; cb.onCustomerNear?.(nearCust); }
         }
+        pumpStaffModels();
+        const staffDt = Math.min(0.1, rawDt); // 畫面慢時店員不能比客人慢太多，否則永遠趕不上客人
         for (const npc of staffNpcs) {
           if (npc.mode === "off") { npc.person.group.visible = false; continue; }
           // Distance culling (movement still updates): HQ heads are not
@@ -7213,49 +7295,53 @@ export function createScene(canvas: HTMLCanvasElement, cb: SceneCallbacks): Scen
           npc.person.group.visible = personVisibleAt(
             npc.person.group.position.x, npc.person.group.position.z);
           npc.person.uniform?.setDetail(Math.hypot(npc.person.group.position.x - playerPos.x, npc.person.group.position.z - playerPos.y));
-          npc.wait -= dt;
           // 警衛追捕扒手：值班警衛自動衝向逃跑的扒手攔截
           if (npc.role === "security" && npc.mode === "work" && incident?.type === "thief" && incident.thiefState === "fleeing") {
             const thiefPos = incident.a.group.position;
             const chaseTarget = new THREE.Vector2(thiefPos.x, thiefPos.z);
             moveToward(npc.person, chaseTarget, incident.guardBoost ? 7.6 : 6.2, dt);
+            npc.step = null; npc.steps = []; npc.settled = false;
             const d = Math.hypot(npc.person.group.position.x - thiefPos.x, npc.person.group.position.z - thiefPos.z);
             if (d < 0.95) {
               incident.thiefState = "caught";
               floatText("警衛攔截成功！", thiefPos.x, thiefPos.z, "#1e3a5f");
               if (!incident.notified) { incident.notified = true; cb.onThiefCaught?.(); }
             }
+            poseStaff(npc, dt);
             continue;
           }
-          // 打掃人員主動前往清理客人亂丟的垃圾
+          // 打掃人員主動前往清理客人亂丟的垃圾：每人負責一堆，不會全擠在同一處
           if (npc.role === "cleaning" && npc.mode === "work" && trashPiles.length > 0) {
-            const pile = trashPiles[0]!;
-            if (Math.hypot(npc.target.x - pile.x, npc.target.y - pile.z) > 0.2) {
-              setStaffTarget(npc, new THREE.Vector2(pile.x, pile.z));
+            if (npc.pile && !trashPiles.includes(npc.pile)) npc.pile = null;
+            if (!npc.pile) {
+              const here = npc.person.group.position, open = trashPiles.filter((t) => !staffNpcs.some((n) => n !== npc && n.pile === t));
+              const pile = open.sort((a, b) => Math.hypot(a.x - here.x, a.z - here.z) - Math.hypot(b.x - here.x, b.z - here.z))[0];
+              if (pile) { resetWork(npc); npc.pile = pile; npc.doing = 1.7; npc.travel = 0; setStaffTarget(npc, new THREE.Vector2(pile.x, pile.z)); }
             }
-            const arrivedTrash = followStaffPath(npc, 4.6, dt);
-            if (arrivedTrash) {
-              removeAndDispose(pile.group);
-              trashPiles.shift();
-              floatText("清理完成", pile.x, pile.z, "#0e7490");
-              cb.onTrashCleaned?.();
-              setStaffTarget(npc, staffSpot(npc));
-              npc.wait = 2;
+            const pile = npc.pile;
+            if (pile) {
+              const pos = npc.person.group.position;
+              if (!npc.settled) {
+                const unseen = Math.hypot(pos.x - playerPos.x, pos.z - playerPos.y) > 55;
+                npc.travel += dt;
+                if (Math.hypot(pos.x - pile.x, pos.z - pile.z) < 1.05 || followStaffPath(npc, unseen ? 6 : 3.1, dt) || npc.travel > 60) npc.settled = true;
+              } else {
+                face(npc.person, pile.x, pile.z, dt);
+                npc.doing -= dt;
+                if (npc.doing <= 0) {
+                  removeAndDispose(pile.group);
+                  trashPiles.splice(trashPiles.indexOf(pile), 1);
+                  floatText("清理完成", pile.x, pile.z, "#0e7490");
+                  cb.onTrashCleaned?.();
+                  resetWork(npc);
+                }
+              }
+              poseStaff(npc, dt);
+              continue;
             }
-            continue;
-          }
-          const arrived = followStaffPath(npc, npc.mode === "rest" ? 3.6 : 3.3, dt);
-          if (arrived && npc.mode === "work" && npc.zone === "factory") {
-            // hands busy at the department bench
-            npc.person.group.rotation.y = Math.PI;
-            (npc.person.armL.parent as THREE.Group).rotation.x = -0.85 + Math.sin(elapsed * 8 + npc.id) * 0.4;
-            (npc.person.armR.parent as THREE.Group).rotation.x = -0.85 - Math.sin(elapsed * 8 + npc.id) * 0.4;
-            npc.person.body.rotation.x = 0.16;
-          } else if (npc.zone === "factory") npc.person.body.rotation.x = 0;
-          if (arrived && npc.wait <= 0) {
-            setStaffTarget(npc, staffSpot(npc));
-            npc.wait = npc.mode === "rest" ? 6 + Math.random() * 8 : 3 + Math.random() * 6;
-          }
+          } else npc.pile = null;
+          workStaff(npc, staffDt);
+          poseStaff(npc, staffDt);
         }
 
         if (frameCount % 2 === 0) separatePeople();
@@ -7388,6 +7474,18 @@ export function createScene(canvas: HTMLCanvasElement, cb: SceneCallbacks): Scen
       }
     }
   }
+  // 建築與陳列都蓋好了：合併固定零件，手機每格少畫上千次
+  markShared(staticSolidMaterial());
+  const changing = new Set<THREE.Material>([themeAccentMat, themeSecondaryMat, ...(warehouseBeaconMat ? [warehouseBeaconMat] : [])]);
+  {
+    const present = (list: (THREE.Object3D | null)[]) => new Set(list.filter((o): o is THREE.Object3D => o !== null));
+    batchStatic(world, present([overheadGroup, wallGroup, annexGroup, corridorGroup, closureGroup, hqGroup, hqInteriorGroup, logisticsGroup,
+      factoryCampusGroup, eastCorridorGroup, eastClosureGroup, westClosureGroup, emergencyGroup, waterSignGroup]),
+    present([billboardAd, tvPromo, internetPromo, westClosureSign, demoTurntable, ...celebritySurfaces, ...swingPivots, ...seesawPivots,
+      ...factoryBoxes, ...factoryCampusBoxes, ...driveCars]), changing);
+  }
+  const batchThemed = () => { for (const g of [landmarkGroup, interiorThemeGroup]) batchStatic(g, new Set(), new Set(), changing); };
+  batchThemed();
   camera.position.set(PLAYER_START.x, 1.62, PLAYER_START.z);
   raf = requestAnimationFrame(frame);
 
@@ -7416,12 +7514,12 @@ export function createScene(canvas: HTMLCanvasElement, cb: SceneCallbacks): Scen
         const look = staffAppearance(p.item.name ?? ""), at = Math.max(0, free.findIndex((n) => n.female === look.female));
         const npc = free.splice(at, 1)[0];
         if (!npc) continue;
-        npc.key = p.item.key ?? ""; npc.female = look.female; npc.mode = "off"; npc.path = [];
+        npc.key = p.item.key ?? ""; npc.female = look.female; npc.mode = "off"; resetWork(npc);
         npc.person.group.visible = false;
         npc.person.uniform?.setLook(staffLook(look), look.seed);
         p.npc = npc; p.fresh = true;
       }
-      for (const npc of free) npc.mode = "off";
+      for (const npc of free) if (npc.mode !== "off") { npc.mode = "off"; resetWork(npc); }
       for (const { item, npc, fresh } of pairs) {
         if (!npc) continue;
         const roleChanged = npc.role !== (item.role ?? npc.role);
@@ -7429,13 +7527,12 @@ export function createScene(canvas: HTMLCanvasElement, cb: SceneCallbacks): Scen
         npc.mode = item.mode; npc.zone = item.zone; npc.role = item.role ?? npc.role;
         if (roleChanged) setPersonRole(npc.person, npc.role);
         if (changed && item.mode !== "off") {
-          const spot = staffSpot(npc);
-          const pos = npc.person.group.position;
-          if (Math.hypot(pos.x - spot.x, pos.z - spot.y) > 55 || fresh || !npc.person.group.visible) {
-            pos.set(spot.x, 0, spot.y);
+          // 新上場的人直接在崗位上；換班、去休息的人走過去
+          resetWork(npc);
+          if (fresh || !npc.person.group.visible) {
+            nextStep(npc);
+            npc.person.group.position.set(npc.target.x, 0, npc.target.y); npc.path = []; npc.settled = true;
           }
-          setStaffTarget(npc, spot);
-          npc.wait = 2 + Math.random() * 4;
         }
       }
     },
@@ -7584,8 +7681,8 @@ export function createScene(canvas: HTMLCanvasElement, cb: SceneCallbacks): Scen
         if (d < bestD) { bestD = d; bestNpc = npc; }
       }
       if (bestNpc) {
-        setStaffTarget(bestNpc, new THREE.Vector2(playerPos.x + 1.1, playerPos.y + 0.6));
-        bestNpc.wait = 5;
+        resetWork(bestNpc);
+        bestNpc.steps = [{ act: "talk", seconds: 5, at: { x: playerPos.x + 1.1, z: playerPos.y + 0.6 }, look: { x: playerPos.x, z: playerPos.y } }];
         persuadeTimer = 5;
       }
     },
@@ -7624,6 +7721,7 @@ export function createScene(canvas: HTMLCanvasElement, cb: SceneCallbacks): Scen
       if (oldBranchSign && oldBranchSign !== branchSignMat.map) oldBranchSign.dispose();
       buildLandmark(theme);
       buildInteriorTheme(theme);
+      batchThemed();
       // 展示館＋工廠獨立棟只在台北創始店
       const wasTaipeiBranch = isTaipeiBranch;
       isTaipeiBranch = theme.branchId === "taipei";

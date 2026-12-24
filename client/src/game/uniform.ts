@@ -1,6 +1,7 @@
 // 店員模型：真人比例、會彎手肘與膝蓋。外型由 tools/models 的程式產生（人體取自 MakeHuman，CC0），
 // 衣服皺褶與車線烘焙成貼圖；這裡只負責載入、換膚色髮色、換識別證與帽子。
 import * as THREE from "three";
+import { createStaffMotion, type ActId, type Gait } from "./staffMotion";
 
 export type BadgeTier = "gold" | "silver" | "bronze";
 /** face 臉型 0–5、style 髮型 0–5：同性別內可任意混搭；省略時依 seed 決定 */
@@ -33,10 +34,10 @@ export function badgeTierOf(role: string | null): BadgeTier {
   return ["sales", "cashier", "service", "chef", "server"].includes(role) ? "silver" : "bronze";
 }
 
-const BONES = ["root", "head", "armL", "foreL", "armR", "foreR", "thighL", "shinL", "footL", "thighR", "shinR", "footR"] as const;
+const BONES = ["root", "head", "armL", "foreL", "armR", "foreR", "thighL", "shinL", "footL", "thighR", "shinR", "footR", "chest"] as const;
 type BoneName = typeof BONES[number];
 const PARENT: Record<BoneName, BoneName | null> = {
-  root: null, head: "root", armL: "root", foreL: "armL", armR: "root", foreR: "armR",
+  root: null, chest: "root", head: "chest", armL: "chest", foreL: "armL", armR: "chest", foreR: "armR",
   thighL: "root", shinL: "thighL", footL: "shinL", thighR: "root", shinR: "thighR", footR: "shinR",
 };
 
@@ -86,11 +87,14 @@ export function loadStaffModels(fetchData: () => Promise<Record<Sex, StaffModelS
   loading ??= fetchData().then(async (d) => { await prepare("male", d.male); await prepare("female", d.female); });
   return loading.then(() => true, () => { loading = null; return false; });
 }
-const boneAt = (d: StaffModelData, b: string) => new THREE.Vector3(...(d.bones[b] as V3));
+// 腰部關節不在模型檔裡，載入時補上：骨盆與肩膀才能反向轉動
+const CHEST = BONES.indexOf("chest");
+const boneAt = (d: StaffModelData, b: string) => b === "chest"
+  ? new THREE.Vector3(0, d.bones.root![1]! + (d.bones.armL![1]! - d.bones.root![1]!) * 0.27, 0) : new THREE.Vector3(...(d.bones[b] as V3));
 
 interface Raw { pos: Float32Array; nor: Int8Array; uv: Float32Array; si: Uint8Array; sw: Uint8Array; kind: Uint8Array; idx: Uint16Array }
 /** 解開壓縮過的網格：位置、法線、貼圖座標、骨頭權重 */
-function unpack(bytes: Uint8Array, min: V3, max: V3, off: number, n: number, ni: number): Raw {
+function unpack(bytes: Uint8Array, min: V3, max: V3, off: number, n: number, ni: number, waist: number, arms: number[] | null = null): Raw {
   const view = new DataView(bytes.buffer, bytes.byteOffset), stride = 18;
   const pos = new Float32Array(n * 3), uv = new Float32Array(n * 2), nor = new Int8Array(n * 3);
   const si = new Uint8Array(n * 4), sw = new Uint8Array(n * 4), kind = new Uint8Array(n);
@@ -104,6 +108,18 @@ function unpack(bytes: Uint8Array, min: V3, max: V3, off: number, n: number, ni:
     kind[i] = view.getUint8(o + 13);
     si[i * 4] = view.getUint8(o + 14); si[i * 4 + 1] = view.getUint8(o + 15);
     sw[i * 4] = view.getUint8(o + 16); sw[i * 4 + 1] = 255 - sw[i * 4]!;
+    // 垂在手邊的衣襬在模型裡綁到了手臂，舉手時會被扯起來：離前臂太遠的布料改回跟著身體
+    if (arms && kind[i] === 0 && pos[i * 3 + 1]! < arms[1]! + 0.03) for (let k = 0; k < 2; k += 1) if (si[i * 4 + k]! >= 2 && si[i * 4 + k]! <= 5) {
+      const t = Math.max(0, Math.min(1, (arms[1]! - pos[i * 3 + 1]!) / (arms[1]! - arms[4]!)));
+      const x = Math.abs(pos[i * 3]!) - arms[0]! - (arms[3]! - arms[0]!) * t, z = pos[i * 3 + 2]! - arms[2]! - (arms[5]! - arms[2]!) * t;
+      if (Math.hypot(x, z) > 0.058) si[i * 4 + k] = 0;
+    }
+    // 腰部以上原本跟著骨盆的部分，改跟著胸口
+    const t = Math.max(0, Math.min(1, (pos[i * 3 + 1]! - waist + 0.06) / 0.13)), up = t * t * (3 - 2 * t);
+    for (let k = 0; k < 2; k += 1) if (si[i * 4 + k] === 0 && up > 0) {
+      const w = Math.round(sw[i * 4 + k]! * up);
+      si[i * 4 + 2 + k] = CHEST; sw[i * 4 + 2 + k] = w; sw[i * 4 + k]! -= w;
+    }
   }
   const start = off + n * stride, idx = new Uint16Array(ni);
   for (let i = 0; i < ni; i += 1) idx[i] = view.getUint16(start + i * 2, true);
@@ -189,7 +205,7 @@ function merge(list: Raw[]): Raw {
 }
 function baseGeometry(m: Loaded, lod: number): THREE.BufferGeometry {
   const [off, n, ni] = m.data.lods[lod]! as [number, number, number];
-  return m.base[lod] ??= toGeometry(unpack(m.bytes, m.data.min, m.data.max, off, n, ni));
+  return m.base[lod] ??= toGeometry(unpack(m.bytes, m.data.min, m.data.max, off, n, ni, boneAt(m.data, "chest").y, [...m.data.bones.foreL!, ...m.data.bones.handL!]));
 }
 const FACE_COUNT = 6, STYLE_COUNT = 6;
 /** 場上的店員網格；換分店久了會累積很多張臉，沒人用的就清掉 */
@@ -203,7 +219,7 @@ function sweep(m: Loaded): void {
 function headBase(m: Loaded, lod: number, face: number, style: number, hat: boolean): THREE.BufferGeometry {
   const key = `head|${lod}|${face}|${style}|${hat ? 1 : 0}`, hit = m.geo.get(key);
   if (hit) return hit;
-  const h = m.head, b = m.headBytes, part = (a: number[]) => unpack(b, h.min, h.max, a[0]!, a[1]!, a[2]!);
+  const h = m.head, b = m.headBytes, part = (a: number[]) => unpack(b, h.min, h.max, a[0]!, a[1]!, a[2]!, boneAt(m.data, "chest").y);
   const skin = part(lod ? h.far : h.faces[face]!);
   if (lod && face) for (let i = 0; i < skin.kind.length; i += 1) {   // 遠看共用同一張臉的網格，只換貼圖位置
     if (skin.kind[i] === 1) { skin.uv[i * 2]! += (face % 4) * 0.25; skin.uv[i * 2 + 1]! += Math.floor(face / 4) * 0.5; }
@@ -244,11 +260,17 @@ export interface UniformPerson {
   legL: THREE.Mesh; legR: THREE.Mesh; armL: THREE.Mesh; armR: THREE.Mesh;
   walkPhase: number;
   setUniformRole: (role: string | null) => void;
-  /** 走路時膝蓋與手肘跟著彎，站著時有輕微呼吸起伏 */
-  flex: (moving: boolean, dt: number) => void;
+  /** 每格更新姿勢：依實際移動走路；站定時做 act，手上拿著 carry 時邊走邊拿 */
+  act: (dt: number, act: ActId | null, carry: ActId | null) => void;
+  gait: () => Gait;
   setDetail: (distance: number) => void;
   /** 換成另一位員工的外觀（可換男女），動作與骨架沿用 */
   setLook: (look: StaffLook, seed: number) => void;
+}
+/** 等著長頭髮、換外觀的店員。每格只做一位，換班時多人同時上場也不會頓一下 */
+const waiting = new Set<() => void>();
+export function pumpStaffModels(limit = 1): void {
+  for (const build of waiting) { if (limit <= 0) return; limit -= 1; waiting.delete(build); build(); }
 }
 const HIDDEN = new THREE.BufferGeometry(); HIDDEN.userData.shared = true;
 export function makeUniformPerson(look: StaffLook, seed: number, hats: (role: string, fit: number[]) => THREE.Object3D | null): UniformPerson {
@@ -263,9 +285,12 @@ export function makeUniformPerson(look: StaffLook, seed: number, hats: (role: st
   resize();
   const pick = (v: number | undefined, n: number, auto: number) => (((v ?? auto) % n) + n) % n;
   const faceOf = () => pick(look.face, FACE_COUNT, seed), styleOf = () => pick(look.style, STYLE_COUNT, seed * 5 + Math.floor(seed / 6));
-  let role: string | null = null, meshes: THREE.SkinnedMesh[] = [], hat: THREE.Object3D | null = null, detail = 0;
+  let role: string | null = null, meshes: THREE.SkinnedMesh[] = [], hat: THREE.Object3D | null = null, detail = 0, wanted = 0;
   const hatCache = new Map<string, THREE.Object3D | null>();
-  const refresh = () => {
+  const motion = createStaffMotion(group, body, bones);
+  let rigged = "";
+  const refresh = () => { if (loaded[sex]) waiting.add(build); };
+  const build = () => {
     const m = loaded[sex];
     if (!m || (role === null && !group.visible)) return;   // 沒上場的店員先不長頭髮，省記憶體與載入時間
     if (!meshes.length) {
@@ -273,20 +298,23 @@ export function makeUniformPerson(look: StaffLook, seed: number, hats: (role: st
       const skeleton = new THREE.Skeleton(BONES.map((b) => bones[b]), m.inverses);
       meshes = [0, 1, 2, 3].map((i) => {   // 0、1＝身體近／遠，2、3＝頭部近／遠
         const lod = i % 2, s = new THREE.SkinnedMesh(HIDDEN, i < 2 ? m.material : m.headMaterial);
-        s.bind(skeleton, new THREE.Matrix4()); s.castShadow = true; s.visible = lod === detail;
+        s.bind(skeleton, new THREE.Matrix4()); s.castShadow = lod === 0; s.visible = lod === detail; // 遠處的人不投影
         s.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 0.9, 0), 1.5); // 固定範圍，省下每人逐點計算
         body.add(s); live.add(s); return s;
       });
     }
+    if (rigged !== `${sex}|${seed}`) { rigged = `${sex}|${seed}`; motion.setRig((b) => boneAt(m.data, b), sex === "female", seed); }
     if (hat) hat.visible = false;
     const k = role ?? "";
     if (!hatCache.has(k)) { const h = role ? hats(role, m.data.bones.fit!) : null; if (h) { h.position.sub(boneAt(m.data, "head")); bones.head.add(h); } hatCache.set(k, h); }
     hat = hatCache.get(k) ?? null;
     if (hat) hat.visible = true;
     const covers = Boolean(hat && hat.userData.covers);
+    detail = wanted;
     const tier = badgeTierOf(role), face = faceOf(), style = styleOf();
     meshes.forEach((s, i) => {
       const lod = i % 2;
+      s.visible = lod === detail;
       if (lod !== detail) return;
       s.geometry = i < 2 ? tinted(m, sex, `${lod}|${look.skin}|${tier}`, baseGeometry(m, lod), look, tier, false)
         : tinted(m, sex, `${lod}|${face}|${style}|${look.skin}|${look.hair}|${covers ? 1 : 0}`, headBase(m, lod, face, style, covers), look, tier, covers);
@@ -294,13 +322,12 @@ export function makeUniformPerson(look: StaffLook, seed: number, hats: (role: st
   };
   refresh();
   if (!loaded[sex]) void loading?.then(refresh, () => undefined);
-  let bend = 0, time = seed;
   return {
     group, body, legL: handle("thighR"), legR: handle("thighL"), armL: handle("armR"), armR: handle("armL"), walkPhase: Math.random() * 6,
-    setUniformRole(next) { role = next; refresh(); },
+    setUniformRole(next) { if (next === role && meshes.length) return; role = next; refresh(); },
     setLook(next, nextSeed) {
       const to: Sex = next.female ? "female" : "male";
-      look = next; seed = nextSeed; time = nextSeed; resize();
+      look = next; seed = nextSeed; resize();
       if (to !== sex) {   // 男女的骨架位置與頭圍不同：網格與帽子重做
         for (const s of meshes) { body.remove(s); live.delete(s); s.skeleton.dispose(); }
         for (const h of hatCache.values()) if (h) bones.head.remove(h);
@@ -309,23 +336,11 @@ export function makeUniformPerson(look: StaffLook, seed: number, hats: (role: st
       refresh();
     },
     setDetail(distance) {
-      const next = distance > 17 ? 1 : 0;
-      if (next === detail) return;
-      detail = next; refresh(); meshes.forEach((s, i) => { s.visible = i % 2 === detail; });
+      const next = distance > (wanted ? 15 : 18) ? 1 : 0;   // 留一點緩衝，站在交界處才不會來回換
+      if (next === wanted) return;
+      wanted = next; refresh();
     },
-    flex(moving, dt) {
-      time += dt; bend += ((moving ? 1 : 0) - bend) * Math.min(1, dt * 8);
-      for (const [t, s, f] of [["thighL", "shinL", "footL"], ["thighR", "shinR", "footR"]] as const) {
-        const a = bones[t].rotation.x;                     // 負值＝腿往前
-        const lift = Math.max(0, 0.18 - a * 0.9);
-        bones[s].rotation.x = bend * (0.08 + lift * 0.9) + (a < -0.7 ? -a * 0.95 : 0); // 坐下時小腿垂直
-        bones[f].rotation.x = bend * Math.max(-0.2, Math.min(0.25, -a * 0.35));
-      }
-      for (const [u, f] of [["armL", "foreL"], ["armR", "foreR"]] as const) {
-        const a = bones[u].rotation.x;
-        bones[f].rotation.x = -0.10 - bend * (0.18 + Math.max(0, -a) * 0.5) + Math.sin(time * 1.3) * 0.012;
-      }
-      bones.head.rotation.x = Math.sin(time * 0.9) * 0.012; bones.head.rotation.y = (1 - bend) * Math.sin(time * 0.37 + seed) * 0.12;
-    },
+    act(dt, act, carry) { motion.update(dt, act, carry); },
+    gait: () => motion.gait(),
   };
 }

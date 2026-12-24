@@ -3,8 +3,11 @@ import {
   bestBranchPrice, branchPriceFactor, checkoutFactor, clearLimits, limitLeft, restockTarget, useLimit, effectiveGrowth, emptyToday, findBottleneck,
   loadDayProgress, openCostMultiplier, panelLock, priceTraffic, PRICE_TICKET,
   branchDailyUnits, branchStockFactor, drainStock, loadStaffMode, saveStaffMode, LISTING, ISSUE_SHARES, issuePriceFactor, logisticsPlan, priceReversion, shareAnchor, companyCostScale, mediaCost, questReward, questTarget, renovationCost, starNeeds, branchStars, stockFactor,
-  promoLift, rescueOptions, rollChallenge, saveDayProgress, seasonOf, staffAppearance, hqRepresentative,
+  promoLift, rescueOptions, rollChallenge, saveDayProgress, seasonOf, staffAppearance, hqRepresentative, restNotice,
 } from "./gameplay";
+import { ACTS, CARRY_ACTS, FEMALE_GAITS, footPath, gaitOf, MALE_GAITS, PoseWriter } from "./staffMotion";
+import { PROP_IDS } from "./staffProps";
+import { planRest, planWork, ROLE_ACTS, type Guest, type WorkContext } from "./staffWork";
 import { HQ_DEPARTMENTS, makeBranchStaff, makeHqStaff, planBranchStaffing, STAFF_NAMES } from "./data";
 
 beforeEach(() => {
@@ -170,4 +173,58 @@ test("總部八個部門代表男女各半，沒有合適的人就用原本那�
   const alex = { name: "Alex" };
   expect(hqRepresentative(1, [alex], alex)).toBe(alex);
   expect(hqRepresentative(0, [], alex)).toBe(alex);
+});
+
+test("休息通知只說誰在休息、幾位、原崗位有沒有人", () => {
+  expect(restNotice(["林小美", "陳大文"], [])).toBe("休息中 2 位：林小美、陳大文｜原崗位都有人");
+  expect(restNotice(["A", "B", "C", "D", "E"], ["收銀員"])).toBe("休息中 5 位：A、B、C、D…｜無人崗位：收銀員");
+});
+
+const workContext = (turn: number, guests: Guest[] = [], rank = 0): WorkContext => ({
+  rank, turn, here: { x: 0, z: 0 }, random: () => 0.5, guests, displays: [{ at: { x: 1, z: 1 }, look: { x: 1, z: 3 } }, { at: { x: 9, z: 1 }, look: { x: 9, z: 3 } }, { at: { x: 5, z: 5 }, look: { x: 5, z: 9 } }],
+  lane: (i) => ({ at: { x: i * 5, z: 0 }, look: { x: i * 5, z: 4 }, open: i < 3, waiting: turn % 2 === 0 }), diners: turn % 2 ? [{ x: 3, z: 3 }] : [], hqDepartment: 0,
+});
+test("每個部門真的會做到至少五種工作動作", () => {
+  const roles = ["manager", "sales", "warehouse", "cashier", "assembly", "service", "cleaning", "security", "chef", "server", "driver", "designer", "developer", "production", "manufacturing", "tester",
+    ...HQ_DEPARTMENTS.map((_, i) => `hq${i}`)];
+  for (const role of roles) {
+    const done = new Set<string>();
+    for (let rank = 0; rank < 4; rank += 1) for (let turn = 0; turn < 24; turn += 1) {
+      const guests: Guest[] = turn % 3 ? [{ x: 4, z: 4, ref: {}, kind: role === "service" ? "queue" : "browse", left: 30 }] : [];
+      const steps = planWork(role, workContext(turn, guests, rank));
+      expect(steps.length).toBeGreaterThan(0);
+      expect(Boolean(steps[0]!.at || steps[0]!.guest || role === "manager" || role === "sales")).toBe(true);
+      for (const s of steps) { done.add(s.act); expect(ACTS[s.act]).toBeDefined(); expect(s.seconds).toBeGreaterThan(1); if (s.carry) expect(CARRY_ACTS.has(s.carry)).toBe(true); }
+    }
+    expect({ role, enough: done.size >= 5 }).toEqual({ role, enough: true });
+    expect(ROLE_ACTS[role]!.length).toBeGreaterThanOrEqual(5);
+  }
+  expect(new Set(Array.from({ length: 12 }, (_, i) => planRest(i, i)[0]!.act)).size).toBeGreaterThanOrEqual(4);
+});
+test("有客人時，銷售員會去服務客人", () => {
+  const guest: Guest = { x: 6, z: 2, ref: {}, kind: "browse", left: 20 };
+  const steps = planWork("sales", workContext(1, [guest]));
+  expect(steps.every((s) => s.guest === guest)).toBe(true);
+  expect(steps[0]!.act).toBe("bow");
+  // 客人快走了、趕不過去時不白跑一趟
+  expect(planWork("sales", workContext(1, [{ ...guest, left: 1 }])).some((s) => s.guest)).toBe(false);
+});
+test("所有動作都算得出姿勢，用到的工具也都有", () => {
+  const w = new PoseWriter();
+  for (const [id, act] of Object.entries(ACTS)) for (let t = 0; t < 9; t += 0.37) {
+    w.clear(); act(t, w);
+    expect({ id, ok: w.q.every(Number.isFinite) }).toEqual({ id, ok: true });
+    for (let i = 0; i < w.count; i += 1) expect(PROP_IDS).toContain(w.props[i]!.id);
+  }
+});
+test("男女各三種走路方式，踩地的腳不會滑", () => {
+  for (const [female, list] of [[false, MALE_GAITS], [true, FEMALE_GAITS]] as const) {
+    expect(list.length).toBe(3);
+    expect(new Set(Array.from({ length: 60 }, (_, i) => gaitOf(female, i + 1).name)).size).toBe(3);
+  }
+  // 整個腳掌貼地時，腳往後的速度＝身體前進的速度
+  const [a] = footPath(0.15, 1.2, 0.07, 1), [b, y, tilt] = footPath(0.3, 1.2, 0.07, 1);
+  expect(a - b).toBeCloseTo(1.2 * 0.15, 5); expect(y).toBeCloseTo(0.07, 5); expect(tilt).toBeCloseTo(0, 5);
+  // 週期頭尾相接，不會跳一下
+  expect(footPath(0.9999, 1.2, 0.07, 1)[0]).toBeCloseTo(footPath(0, 1.2, 0.07, 1)[0], 2);
 });

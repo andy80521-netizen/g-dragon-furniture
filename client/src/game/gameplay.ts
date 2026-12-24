@@ -496,3 +496,9 @@ export function staffAppearance(name: string): StaffAppearance {
 export function hqRepresentative<T extends { name: string }>(index: number, present: T[], fallback: T): T {
   return present.find((x) => staffAppearance(x.name).female === (index % 2 === 1)) ?? fallback;
 }
+
+/** 休息通知：誰在休息、共幾位、原崗位有沒有人 */
+export function restNotice(names: string[], emptyPosts: string[]): string {
+  const shown = names.slice(0, 4).join("、") + (names.length > 4 ? "…" : "");
+  return `休息中 ${names.length} 位：${shown}｜${emptyPosts.length ? `無人崗位：${emptyPosts.join("、")}` : "原崗位都有人"}`;
+}
