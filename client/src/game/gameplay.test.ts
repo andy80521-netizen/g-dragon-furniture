@@ -2,9 +2,10 @@ import { beforeEach, expect, test } from "bun:test";
 import {
   bestBranchPrice, branchPriceFactor, checkoutFactor, clearLimits, limitLeft, restockTarget, useLimit, effectiveGrowth, emptyToday, findBottleneck,
   loadDayProgress, openCostMultiplier, panelLock, priceTraffic, PRICE_TICKET,
-  LISTING, ISSUE_SHARES, issuePriceFactor, logisticsPlan, priceReversion, shareAnchor, companyCostScale, mediaCost, questReward, questTarget, renovationCost, starNeeds, branchStars, stockFactor,
+  branchDailyUnits, branchStockFactor, drainStock, loadStaffMode, saveStaffMode, LISTING, ISSUE_SHARES, issuePriceFactor, logisticsPlan, priceReversion, shareAnchor, companyCostScale, mediaCost, questReward, questTarget, renovationCost, starNeeds, branchStars, stockFactor,
   promoLift, rescueOptions, rollChallenge, saveDayProgress, seasonOf,
 } from "./gameplay";
+import { planBranchStaffing } from "./data";
 
 beforeEach(() => {
   const m = new Map<string, string>();
@@ -46,7 +47,7 @@ test("次數限制：同一期間不能重複，過期恢復，換存檔格互�
   expect(useLimit("a", "orders", 5)).toBe(false); expect(limitLeft("a", "orders", 6)).toBe(3);
 });
 test("建議補貨量：熱門多、冷門少，有上下限", () => {
-  expect(restockTarget(0.05, 60)).toBe(9); expect(restockTarget(0.0001, 60)).toBe(3); expect(restockTarget(0.9, 60)).toBe(40);
+  expect(restockTarget(0.05, 60)).toBe(9); expect(restockTarget(0.0001, 60)).toBe(3); expect(restockTarget(0.9, 60)).toBe(120);
 });
 test("擴張成本遞增、成長遞減但不封頂", () => {
   expect(openCostMultiplier(10)).toBeGreaterThan(openCostMultiplier(2));
@@ -125,4 +126,22 @@ test("股價長期不會無限上漲；增發會稀釋", () => {
   expect(top).toBeLessThan(shareAnchor("listed", 50, 100000) * 6); expect(Number.isFinite(price)).toBe(true);
   expect(issuePriceFactor(ISSUE_SHARES, 105000)).toBeLessThan(0.93);
   expect(priceReversion(1e5, "listed", 50, 100000)).toBeGreaterThanOrEqual(-0.15);
+});
+test("其他分店共用庫存：有貨時營收不變，缺貨最低六成，扣貨不會變負數", () => {
+  expect(branchStockFactor(1)).toBe(1); expect(branchStockFactor(0)).toBeCloseTo(0.6);
+  expect(branchDailyUnits(200000)).toBe(7); expect(branchDailyUnits(5000)).toBe(1); expect(branchDailyUnits(0)).toBe(0);
+  const stock: Record<string, number> = { a: 10, b: 1, c: 0 };
+  const list = [{ id: "a", weight: 2 }, { id: "b", weight: 1 }, { id: "c", weight: 1 }];
+  expect(drainStock(stock, list, 12)).toBe(7); expect(stock).toEqual({ a: 4, b: 0, c: 0 });
+  expect(drainStock({ a: 100, b: 100, c: 100 }, list, 13)).toBe(13);
+});
+test("三種編排方式：省人事人最少，最大淨利淨利最高；按第二次不再變動", () => {
+  const plan = (mode: "lean" | "balanced" | "max", currentOnDuty = 24, wage = 480) => planBranchStaffing({
+    mode, potentialGrossDay: 278000, promoCostDay: 0, avgWage: wage, currentOnDuty, currentGrossDay: 260000,
+    currentWagesDay: currentOnDuty * wage, currentNetDay: 260000 - currentOnDuty * wage });
+  const [lean, mid, max] = [plan("lean"), plan("balanced"), plan("max")];
+  expect(lean.perShift).toBeLessThan(mid.perShift); expect(mid.perShift).toBeLessThan(max.perShift);
+  expect(lean.projectedPayrollRatio).toBeLessThan(max.projectedPayrollRatio); expect(max.projectedNetDay).toBeGreaterThan(lean.projectedNetDay);
+  expect(plan("max", max.recommendedOnDuty, 465).action).toBe("keep");
+  expect(loadStaffMode("sunny")).toBe("balanced"); saveStaffMode("sunny", "lean"); expect(loadStaffMode("sunny")).toBe("lean");
 });

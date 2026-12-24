@@ -23,6 +23,8 @@ export function hasWorkedToday(shift: Shift, clockMinutes: number): boolean {
 }
 /** 員工編號重新載入後會改變，當天紀錄用分店加姓名 */
 export const workedKey = (s: Staff): string => `${s.branchId}:${s.name}`;
+/** 遲到或早退，當天薪資扣掉的比例 */
+export const LATE_DEDUCT = 0.25;
 /** 減薪下限：當地行情的七成 */
 export const wageFloor = (regionalWage: number): number => Math.round((regionalWage * 0.7) / 5) * 5;
 export const OFF_LABEL: Record<OffKind, string> = { leave: "休假中", suspended: "停職", spare: "備用" };

@@ -640,10 +640,10 @@ export function HrPanel(props: {
               </p>
             )}
             <button type="button"
-              aria-label="一鍵重新編排全部分店人事管理，依數據規劃師每週報告建議精簡或擴編"
+              aria-label="重新編排全部分店人事，先比較三種方式再執行"
               onClick={props.onRearrangeStaffing}
               className="mt-2 flex min-h-12 w-full items-center justify-center gap-1.5 rounded-2xl bg-[#f5c542] px-3 py-3 font-black text-[#17171c]">
-              <Users size={17} />一鍵重新編排全部分店人事
+              <Users size={17} />重新編排全部分店人事
             </button>
           </div>
         )}
@@ -812,7 +812,7 @@ export function HrPanel(props: {
               <div className="mt-2">
                 <DetailItem title="考勤控管規則" sub="門檻・定期分析・不支薪・資遣費・點開看詳細">
                   <p className="text-xs leading-relaxed text-slate-600">
-                    考勤分數 0-100：準時值班緩慢回升，遲到 -2.5、早退 -1.5、缺勤 -6。
+                    考勤分數 0-100：準時值班緩慢回升，遲到 -2.5、早退 -1.5、缺勤 -6。遲到或早退扣當天薪資 25%，缺勤不支薪。
                     低於 {ATTENDANCE_LOW} 分列入控管名單，低於 {ATTENDANCE_SEVERE} 分為嚴重低考勤。
                     每日打烊結算當日考勤，缺勤當日不支薪；每週結算日定期產出考勤分析，
                     列出低考勤人數、週薪成本與建議解除名單。

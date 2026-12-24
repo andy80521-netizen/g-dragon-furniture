@@ -4,6 +4,8 @@
 // 不換算任何存檔欄位。裝置端的小紀錄（當天時刻、每週挑戰）只放在
 // localStorage，遺失時只影響當天時刻與個人挑戰紀錄，不影響正式進度。
 
+import type { StaffingMode } from "./data";
+
 const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
 
 // ---------------------------------------------------------------- 售價定位
@@ -99,6 +101,28 @@ export const SOLD_OUT_LEAVE = 0.6;
 export function stockFactor(stocked: number): number {
   return stocked <= 0 ? 0 : 1 - SOLD_OUT_LEAVE * (1 - clamp(stocked, 0, 1));
 }
+/** 其他分店也賣共用庫存：全部有貨時營收不變，全部缺貨時剩六成（靠訂單與餐飲） */
+export function branchStockFactor(stocked: number): number {
+  return 0.6 + 0.4 * clamp(stocked, 0, 1);
+}
+/** 一間分店一天出貨幾件：每 A$30,000 營收一件，至少一件 */
+export function branchDailyUnits(gross: number): number {
+  return gross > 0 ? Math.max(1, Math.round(gross / 30000)) : 0;
+}
+/** 依熱賣程度從共用庫存扣貨，不會扣成負數；回傳實際出貨件數 */
+export function drainStock(stock: Record<string, number>, products: { id: string; weight: number }[], units: number): number {
+  const total = products.reduce((a, p) => a + p.weight, 0);
+  if (units <= 0 || total <= 0) return 0;
+  let carry = 0, shipped = 0;
+  for (const p of products) {
+    carry += (units * p.weight) / total;
+    const want = Math.floor(carry + 1e-9);
+    carry -= want;
+    const out = Math.min(stock[p.id] ?? 0, want);
+    if (out > 0) { stock[p.id] = (stock[p.id] ?? 0) - out; shipped += out; }
+  }
+  return shipped;
+}
 /** 工廠每晚補貨：幾項、每項幾件。只夠救急，主要庫存要自己補 */
 export const NIGHT_RESTOCK = { items: 3, qty: 2 } as const;
 
@@ -165,7 +189,7 @@ export function questTarget(id: string, base: number, branchCount: number): numb
 // ---------------------------------------------------------------- 補貨
 /** 建議庫存：依商品熱賣程度備約三天份，冷門高價品只備少量 */
 export function restockTarget(popularityShare: number, unitsPerDay: number): number {
-  return clamp(Math.round(popularityShare * unitsPerDay * 3), 3, 40);
+  return clamp(Math.round(popularityShare * unitsPerDay * 3), 3, 120);
 }
 
 // ---------------------------------------------------------------- 現場成果
@@ -370,6 +394,20 @@ export function useLimit(slot: string, key: LimitKey, day: number): boolean {
   state[key] = fresh ? { day, count: 1 } : { day: v.day, count: v.count + 1 };
   writeLocal(limitKey(slot), state);
   return true;
+}
+// 上次選的人事編排方式，只影響建議數字，存在這台裝置
+export const STAFF_MODE_TEXT: Record<StaffingMode, { label: string; note: string }> = {
+  lean: { label: "省人事", note: "值班人數與薪資都最低" },
+  balanced: { label: "平衡", note: "多請的人要明顯賺回薪資才請" },
+  max: { label: "最大淨利", note: "淨利最高，但人數與薪資也最多" },
+};
+const staffModeKey = (slot: string): string => `gdragon-furniture-staffmode-v1:${slot}`;
+export function loadStaffMode(slot: string): StaffingMode {
+  const v = readLocal(staffModeKey(slot));
+  return v === "lean" || v === "max" ? v : "balanced";
+}
+export function saveStaffMode(slot: string, mode: StaffingMode): void {
+  writeLocal(staffModeKey(slot), mode);
 }
 export function clearLimits(slot: string): void {
   limitMemory.set(slot, {});

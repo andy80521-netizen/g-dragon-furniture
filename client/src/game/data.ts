@@ -577,7 +577,11 @@ export interface BranchStaffingPlan {
 // 規劃師分析：給定該店營收潛力（未乘覆蓋係數、未扣宣傳成本）、
 // 目前營收／薪資／淨利與平均日薪，逐一試算每班人數，挑淨利最佳
 // 且偏精簡的編制（淨利接近最佳時選人少的那個，先縮減人事成本）。
+// 人事編排方式：多請一個人，至少要多賺到薪資的幾倍才請。
+export type StaffingMode = "lean" | "balanced" | "max";
+export const STAFF_MODE_FACTOR: Record<StaffingMode, number> = { lean: 5, balanced: 2.4, max: 1.35 };
 export function planBranchStaffing(input: {
+  mode?: StaffingMode;
   potentialGrossDay: number;
   promoCostDay: number;
   avgWage: number;
@@ -592,8 +596,10 @@ export function planBranchStaffing(input: {
   const potential = Math.max(0, input.potentialGrossDay);
   const wage = Math.max(1, input.avgWage || 450);
   const liftAt = input.liftAt ?? (() => 1);
-  // 縮減人事成本優先：試算時把薪資以 1.35 倍影子成本計，邊際增收
-  // 明顯高於薪資（約 1.35 倍以上）才建議擴編；低盈利店則精簡值班。
+  const mode = input.mode ?? "max";
+  const factor = STAFF_MODE_FACTOR[mode];
+  // 試算時把薪資乘上編排方式的倍數，邊際增收高過它才建議擴編；
+  // 倍數越大越省人事，低盈利店則精簡值班。
   // 同時把「團隊營收標準」價值計入試算：未達一致標準的分店，
   // 營收每增加 1 元另計 0.5 元團隊價值，避免只因當地收入低就
   // 一昧精簡壓低營收；達標後此加值封頂、不扭曲擴編判斷。
@@ -603,7 +609,7 @@ export function planBranchStaffing(input: {
       - input.promoCostDay;
     const teamStandardValue = Math.min(
       Math.max(gross, 0), BRANCH_REVENUE_STANDARD_DAY) * 0.5;
-    return gross + teamStandardValue - perShift * 2 * wage * 1.35;
+    return gross + teamStandardValue - perShift * 2 * wage * factor;
   };
   // 每班至少 6 人守住關鍵崗位（店長／銷售／收銀／客服／倉庫／餐飲
   // 合併值班）；人數與營收都無上限，規劃師用邊際增收二分搜尋
@@ -652,12 +658,12 @@ export function planBranchStaffing(input: {
     }
     return leanLo;
   };
-  let perShift = leanestNearBest(netAt, 1.35);
+  let perShift = leanestNearBest(netAt, factor);
   // 不做虧本精簡／擴編：若保守試算的建議讓實際推估淨利明顯低於
-  // 目前，改用實際淨利最佳（同樣偏精簡）的編制。
+  // 目前，改用實際淨利最佳（同樣偏精簡）的編制。只有最大淨利這樣做。
   const actualNetAt = (p: number) =>
     potential * liftAt(p) * branchCoverageFactor(p, p) - input.promoCostDay - p * 2 * wage;
-  if (actualNetAt(perShift) < input.currentNetDay - tolerance) {
+  if (mode === "max" && actualNetAt(perShift) < input.currentNetDay - tolerance) {
     perShift = leanestNearBest(actualNetAt, 1);
   }
   const reserve = Math.max(3, Math.round(perShift * 0.35));
@@ -666,6 +672,8 @@ export function planBranchStaffing(input: {
   const projectedWagesDay = Math.round(perShift * 2 * wage);
   const projectedNetDay = projectedGrossDay - projectedWagesDay;
   const recommendedOnDuty = perShift * 2;
+  // 差距在一成內就維持，免得每按一次又多招幾個人
+  const band = Math.max(2, Math.ceil(input.currentOnDuty * 0.1));
   return {
     perShift,
     reserve,
@@ -678,8 +686,8 @@ export function planBranchStaffing(input: {
       ? projectedWagesDay / projectedGrossDay : 0,
     weeklyWageSaving: Math.round((input.currentWagesDay - projectedWagesDay) * 7),
     weeklyNetDelta: Math.round((projectedNetDay - input.currentNetDay) * 7),
-    action: recommendedOnDuty <= input.currentOnDuty - 2 ? "lean"
-      : recommendedOnDuty >= input.currentOnDuty + 2 ? "expand" : "keep",
+    action: recommendedOnDuty <= input.currentOnDuty - band ? "lean"
+      : recommendedOnDuty >= input.currentOnDuty + band ? "expand" : "keep",
   };
 }
 export const STAFF_NAMES = [
