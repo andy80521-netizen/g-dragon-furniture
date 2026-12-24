@@ -1,6 +1,10 @@
 # G-Dragon FURNITURE 協作規則
 
-這個遊戲由 Hu 和 Sunny 一起玩，兩人各有一個 Claude 會修改這個 repo，Muse 負責建置、驗證與部署。
+這個遊戲由 Hu 和 Sunny 一起玩，兩人各有一個 Claude 會修改這個 repo。
+
+- **Claude**：所有程式修改都由 Claude 進行，以 GitHub 的 `main` 為準。
+- **Muse**：只負責建置與測試，以及在 Hu 同意後把指定 commit 放上正式版。Muse 不修改程式；發現問題時寫進 `MUSE_HANDOFF.md`，由 Claude 修正。
+
 兩個 Claude 看不到彼此的對話，所有共用資訊只以 GitHub 上的內容為準。
 請用繁體中文回覆。
 
