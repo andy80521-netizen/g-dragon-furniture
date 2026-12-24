@@ -2,7 +2,7 @@
 
 ## 任務 008：店員真人比例模型、新制服與髮型臉型混搭
 
-- 狀態：待測試版建置（程式面已於 `72b9ac7` 驗證通過；待正式 SDK 建置，並由 Hu 用手機看畫面後決定是否合併）
+- 狀態：待 Hu 手機測試（`483c42e` 已在隔離測試 Space 以正式 SDK 建置成功；Hu 用手機看近看畫面、帽子與流暢度後決定是否合併）
 - 日期：2026-12-25
 - 分支：`hu/staff-uniform`（從 `main` 開出，已含任務 005～007）
 - Commit：`483c42eebe7fcde1c9d2b6f58ba2084a165e0de9`（取代 `72b9ac7` 與更早的版本；Hu 決定驗證通過後才合併）
@@ -35,7 +35,15 @@ Claude 這邊已用測試資料實際看過台北總部與工廠：13 位店員�
 7. 主控台沒有錯誤。若店員是舊的圍裙造型，代表新模型載入失敗，請附主控台訊息。
 
 ### 驗證結果
-（測試版建置結果待填）
+Muse 於 2026-12-25 在 Hu 這邊以正式 `@hatch/space-sdk` 建置隔離測試 Space，鎖定 commit `483c42eebe7fcde1c9d2b6f58ba2084a165e0de9`。執行程式 `client/`、`server/`、`drizzle/`、`tsconfig.base.json`、`bunfig.toml` 共 36 檔逐字複製並以雜湊比對一致；只保留測試 Space 自己的 `space.json` 名稱/slug/icon 與正式 SDK 相依路徑，補上 commit 指定的 `three@0.180.0`、`@types/three@0.180.0`、`lucide-react@0.469.0`，沒有使用 `tools/dev` 替代版，也沒有修改遊戲程式。測試連結已直接給 Hu，不寫進本文件。
+
+1. 正式建置/測試/型別：通過。正式 SDK 建置成功；31 項規則測試 31 pass / 0 fail（402 expect，含「總部八個部門代表男女各半」）；client/server 型別檢查皆 exit 0。
+2. 程式包大小：client JS 6,240,303 bytes（gzip 3,555,269 bytes），CSS 58,278 bytes（gzip 10,444 bytes），server `actions.js` 207,200 bytes（gzip 41,263 bytes）。正式 SDK 產出單一 client JS，未見男女模型獨立 chunk；與先前本地 splitting 等效打包的主包/模型分拆不同，手機第一次開啟需下載的 JS 以此正式產出為準。
+3. 開始畫面/手機寬度/console：audit 通過；桌面與手機 390px 開始畫面皆正常，手機水平溢出 0，console error 為空，兩個存檔格都顯示尚無存檔。audit 封鎖 Google Fonts 外部請求屬檢查環境限制，不列為程式錯誤。
+4. 測試資料/身分：交付時為全新空資料庫，`game_save` 與 `save_backups` 皆 0 列；沒有播種、沒有連 Sunny Space 或真實存檔。Hu 第一次開始新遊戲才會產生合成新局（台北 1 間店、第 1 天、資金 A$30,000、Lv.1、84 名初始員工：台北店 26、工廠 10、總部八部門 48）。audit 身分是訪客（`viewerSlot: null`），兩格皆為暫時遊玩且不存檔；逐字程式把 Space owner 對應 Sunny 格、指定 Hu Muse ID 對應 Hu 格，因此 Hu 以本測試 Space owner 開啟時，預期會把標示 Sunny 的空測試格視為自己的存檔，Hu 格仍是對方空存檔、不能替建。此身分對應未在 audit owner 身分實測，也未改程式修正。
+5. 遊戲內畫面：未在 audit 完成驗證。探針點選進入遊戲後，軟體 WebGL 環境主執行緒逾時，無法截圖確認近看臉/頭髮/制服、脖子分界線、戴帽穿髮、總部/工廠動作與人多流暢度；重載後開始畫面與 console 仍正常。這些項目待 Hu 手機實機檢查；若看到舊圍裙造型，代表新模型載入失敗，請附主控台訊息。
+
+全程未動 Sunny/Hu 真實存檔、未執行 `seedHuTestSave`／`restoreReportedProgress`／`resetGame`、未合併 PR #5、未覆蓋正式版、未上線、未傳訊息給 Sunny。是否合併與上線由 Hu 手機測試後決定。
 
 以下是 `72b9ac7` 的結果：
 
