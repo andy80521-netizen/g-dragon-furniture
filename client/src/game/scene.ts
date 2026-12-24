@@ -5276,6 +5276,16 @@ export function createScene(canvas: HTMLCanvasElement, cb: SceneCallbacks): Scen
   void loadStaffModels(async () => {
     const [male, female] = await Promise.all([import("./staffModels/male"), import("./staffModels/female")]);
     return { male: male.default, female: female.default };
+  }).then((ok) => {
+    if (ok || disposed) return;
+    // 新模型載入失敗（例如瀏覽器不支援）：換回簡單模型，店員不會消失
+    for (const [i, npc] of staffNpcs.entries()) {
+      const female = i % 2 === 1, role = npc.role || null;
+      const old = makePerson({ shirt: "#ffffff", pants: female ? "#2a2a30" : "#17171c", uniform: true, female, skirt: female, hairStyle: female ? 2 : 0, seed: i + 1 });
+      npc.person.group.remove(npc.person.body); npc.person.group.add(old.body); npc.person.group.scale.copy(old.group.scale);
+      Object.assign(npc.person, { body: old.body, legL: old.legL, legR: old.legR, armL: old.armL, armR: old.armR, uniform: undefined });
+      addRoleAccessories(npc.person); setPersonRole(npc.person, role);
+    }
   });
   for (let i = 0; i < STAFF_POOL; i++) {
     const female = i % 2 === 1;

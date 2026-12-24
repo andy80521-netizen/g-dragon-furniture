@@ -28,7 +28,7 @@ const PARENT: Record<BoneName, BoneName | null> = {
   thighL: "root", shinL: "thighL", footL: "shinL", thighR: "root", shinR: "thighR", footR: "shinR",
 };
 
-interface Loaded { data: StaffModelData; bytes: Uint8Array; material: THREE.MeshStandardMaterial; shadow: THREE.Material; geo: Map<string, THREE.BufferGeometry>; base: (THREE.BufferGeometry | null)[]; inverses: THREE.Matrix4[] }
+interface Loaded { data: StaffModelData; bytes: Uint8Array; material: THREE.MeshStandardMaterial; geo: Map<string, THREE.BufferGeometry>; base: (THREE.BufferGeometry | null)[]; inverses: THREE.Matrix4[] }
 const loaded: Partial<Record<Sex, Loaded>> = {};
 let loading: Promise<void> | null = null;
 
@@ -37,18 +37,23 @@ function bytesOf(base64: string): Uint8Array {
   for (let i = 0; i < s.length; i += 1) out[i] = s.charCodeAt(i);
   return out;
 }
-function textureOf(base64: string, srgb: boolean): Promise<THREE.Texture> {
-  return new Promise((resolve, reject) => {
-    const image = new Image();
-    image.onload = () => {
-      const t = new THREE.Texture(image);
-      t.flipY = false; t.anisotropy = 4; t.colorSpace = srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace; t.needsUpdate = true;
-      t.userData.shared = true;
-      resolve(t);
-    };
-    image.onerror = () => reject(new Error("店員貼圖載入失敗"));
-    image.src = `data:image/webp;base64,${base64}`;
-  });
+async function textureOf(base64: string, srgb: boolean): Promise<THREE.Texture> {
+  const setup = (t: THREE.Texture) => {
+    t.flipY = false; t.anisotropy = 4; t.colorSpace = srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace; t.needsUpdate = true;
+    return t;
+  };
+  try {
+    const blob = new Blob([bytesOf(base64) as BlobPart], { type: "image/webp" });
+    return setup(new THREE.Texture(await createImageBitmap(blob, { premultiplyAlpha: "none", colorSpaceConversion: "none" })));
+  } catch {
+    // 不支援 createImageBitmap 選項的瀏覽器改用一般圖片
+    return new Promise((resolve, reject) => {
+      const image = new Image();
+      image.onload = () => resolve(setup(new THREE.Texture(image)));
+      image.onerror = () => reject(new Error("店員貼圖載入失敗"));
+      image.src = `data:image/webp;base64,${base64}`;
+    });
+  }
 }
 async function prepare(sex: Sex, data: StaffModelData): Promise<void> {
   const [map, normalMap, orm] = await Promise.all([textureOf(data.color, true), textureOf(data.normal, false), textureOf(data.orm, false)]);
@@ -58,9 +63,9 @@ async function prepare(sex: Sex, data: StaffModelData): Promise<void> {
   });
   material.userData.shared = true;
   const inverses = BONES.map((b) => { const p = boneAt(data, b); return new THREE.Matrix4().makeTranslation(-p.x, -p.y, -p.z); });
-  loaded[sex] = { data, bytes: bytesOf(data.mesh), material, shadow: material, geo: new Map(), base: [null, null], inverses };
+  loaded[sex] = { data, bytes: bytesOf(data.mesh), material, geo: new Map(), base: [null, null], inverses };
 }
-/** 載入兩個模型。失敗時回傳 false，遊戲照常進行，只是店員先不顯示 */
+/** 載入兩個模型。失敗時回傳 false，由場景改用舊的簡單模型 */
 export function loadStaffModels(fetchData: () => Promise<Record<Sex, StaffModelData>>): Promise<boolean> {
   loading ??= fetchData().then(async (d) => { await prepare("male", d.male); await prepare("female", d.female); });
   return loading.then(() => true, () => { loading = null; return false; });
