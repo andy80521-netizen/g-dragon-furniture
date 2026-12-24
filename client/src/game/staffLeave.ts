@@ -27,7 +27,8 @@ export function offSummary(list: Staff[], day: number): string {
 
 /** 離開崗位（休假或停職），並記住結束後要回到哪裡 */
 function leavePost(s: Staff): void {
-  if (!s.leaveReturnShift) s.leaveReturnShift = s.shift;
+  // 還在上班時一律記目前班別，不沿用以前殘留的舊值
+  if (s.shift !== "off" || !s.leaveReturnShift) s.leaveReturnShift = s.shift;
   s.shift = "off";
 }
 /** 開始帶薪休假，到 untilDay（含） */

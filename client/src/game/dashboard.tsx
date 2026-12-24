@@ -329,7 +329,7 @@ function BranchOptionGrid(props: {
         投放媒體宣傳
       </button>
       <button type="button"
-        aria-label={`縮減${b.city}店值班，每班減一人共減兩人，改輪休不裁員`}
+        aria-label={`縮減${b.city}店值班，每班減一人共減兩人，改為備用不裁員`}
         onClick={() => a.onAdjustOnDuty(b.id, -1)}
         className={`${opt} bg-[#dcfce7] text-[#166534]`}>
         縮減值班 -2
@@ -632,7 +632,7 @@ export function DashboardPanel(props: {
           <Users size={18} />一鍵重新編排全部分店人事
         </button>
         <p className="mt-1.5 text-[11px] leading-relaxed text-white/70">
-          精簡改輪休不裁員；擴編只在增收高於薪資時。下份報告第 {d.staffingPlan.nextReportDay} 天。
+          精簡是改為備用，不裁員；擴編只在增收高於薪資時。下份報告第 {d.staffingPlan.nextReportDay} 天。
           單店也可點下方分店手動增加／縮減值班。
         </p>
         <button type="button" aria-expanded={openDetail === "staffing-lines"}

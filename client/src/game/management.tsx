@@ -302,7 +302,7 @@ export function HrPanel(props: {
   const attBandLabel = attBand === "excellent" ? "考勤優良（≥92 分）"
     : attBand === "ok" ? `考勤達標（${ATTENDANCE_LOW}-91 分）`
     : attBand === "severe" ? `嚴重低考勤（<${ATTENDANCE_SEVERE} 分）`
-    : attBand === "paidleave" ? "無職務休假監控（帶薪／佔編制）"
+    : attBand === "paidleave" ? "休假與備用監控"
     : `考勤不達標（<${ATTENDANCE_LOW} 分）`;
   const attList = attendanceList.filter((s) => perfBranch === "all" || s.branchId === perfBranch);
   const ATT_PAGE_SIZE = 3;
@@ -398,7 +398,7 @@ export function HrPanel(props: {
     return (
       <button type="button" aria-expanded={open}
         aria-label={reason
-          ? `點選查看 ${s.name} 休假原因，${reason.label}，旁邊有排班休假開除選項`
+          ? `點選查看 ${s.name} 未值班原因，${reason.label}，旁邊有排班休假開除選項`
           : `點選查看 ${s.name} 職務狀態說明，${shiftLabel(s, props.day)}`}
         onClick={() => { setExpandedStatusId(open ? null : s.id); setConfirmFireId(null); }}
         className={`mt-1.5 flex min-h-9 w-full items-center justify-between rounded-xl px-2.5 py-1.5 text-left text-[11px] font-black ${
@@ -779,12 +779,12 @@ export function HrPanel(props: {
                   <div className="font-black text-[#b91c1c]">{fmt(lowWageDay * 7)}</div>
                 </div>
                 <button type="button" aria-pressed={attBand === "paidleave"}
-                  aria-label={`點選監控無職務帶薪休假佔資源員工，共 ${paidLeaveList.length} 人，可點選開除`}
+                  aria-label={`點選查看休假與備用監控名單，共 ${paidLeaveList.length} 人，可點選開除`}
                   onClick={() => selectAttBand("paidleave")}
                   className={`rounded-xl bg-[#fff7ed] px-1 py-2 ${attBand === "paidleave" ? "ring-2 ring-[#7c2d12]" : ""}`}>
-                  <div className="text-[11px] font-bold text-slate-500">無職務休假監控・點選看名單</div>
+                  <div className="text-[11px] font-bold text-slate-500">休假與備用監控・點選看名單</div>
                   <div className="font-black text-[#7c2d12]">監控 {paidLeaveList.length} 人・今日帶薪 {paidLeaveToday.length} 人 {fmt(paidLeaveWageDay)}/日</div>
-                  <div className="text-[10px] font-bold text-slate-500">其餘 {paidLeaveList.length - paidLeaveToday.length} 人未分配排班／待排休假佔編制（今日不支薪）</div>
+                  <div className="text-[10px] font-bold text-slate-500">其餘 {paidLeaveList.length - paidLeaveToday.length} 人備用／待排休假佔編制（今日不支薪）</div>
                 </button>
               </div>
               <div className="mt-1.5 flex flex-wrap gap-1.5" role="group" aria-label="考勤評分分級點選">
@@ -793,7 +793,7 @@ export function HrPanel(props: {
                   ["ok", `達標 ${ATTENDANCE_LOW}-91（${attBandCounts.ok} 人）`],
                   ["low", `不達標 <${ATTENDANCE_LOW}（${attBandCounts.low} 人）`],
                   ["severe", `嚴重 <${ATTENDANCE_SEVERE}（${attBandCounts.severe} 人）`],
-                  ["paidleave", `帶薪休假監控（${attBandCounts.paidleave} 人）`],
+                  ["paidleave", `休假與備用（${attBandCounts.paidleave} 人）`],
                 ] as const).map(([band, label]) => (
                   <button key={band} type="button" aria-pressed={attBand === band}
                     aria-label={`點選顯示${label}員工名單`}
@@ -821,8 +821,8 @@ export function HrPanel(props: {
                     崗位缺口可在「人員缺失」一鍵補齊，嚴格控管不必要的人事支出。
                     考勤評分點選式：點優良／達標／不達標／嚴重分級即顯示該組名單，
                     一次只顯示 3 名員工，點「上一組／下一組」切換，勾選跨組保留。
-                    帶薪休假監控隨時列出無職務帶薪休假（照支日薪）、待排帶薪休假、
-                    累積休假過多與無職務輪休又考勤不達標的佔資源員工，可逐人或多選開除。
+                    休假與備用監控列出帶薪休假（照支日薪）、待排帶薪休假、
+                    累積休假過多與考勤不達標的備用員工，可逐人或多選開除。
                   </p>
                 </DetailItem>
               </div>

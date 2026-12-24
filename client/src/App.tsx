@@ -1188,6 +1188,9 @@ export function App() {
   const [closedDay, setClosedDay] = useState(false);
   const [rescue, setRescue] = useState<RescueOption[] | null>(null);
   const [bottleneckOpen, setBottleneckOpen] = useState(false);
+  const sizeWarnedDayRef = useRef(0); // 存檔空間提醒，每個營業日最多一次
+  const movedTodayRef = useRef(new Set<string>()); // 今天已因調職加過心情的人
+  const confirmedRef = useRef<object | null>(null); // 同一個確認視窗只執行一次
   const [confirmAction, setConfirmAction] = useState<null | { title: string; body: string; onYes: () => void }>(null);
   const startedRef = useRef(false);
   const dayEndRef = useRef(false);
@@ -1401,8 +1404,12 @@ export function App() {
             ...todayRef.current, jobs: { ...todayRef.current.jobs }, solved: [...todayRef.current.solved],
           };
           if (!stateJson) {
-            reportSaveError(new Error("存檔資料過大，尚未保存；請先完成或刪除部分送貨訂單後再手動存檔。"));
+            reportSaveError(new Error("員工人數太多，存檔放不下，尚未保存！請到「員工集中管理」精簡備用人力，再手動存檔。"));
             return false;
+          }
+          if (stateJson.length > 1_700_000 && sizeWarnedDayRef.current !== gameRef.current.day) {
+            sizeWarnedDayRef.current = gameRef.current.day;
+            toast(`全公司 ${gameRef.current.staff.length} 人，存檔空間快滿了。滿了會無法存檔，請先到「員工集中管理」精簡備用人力，暫停招募。`);
           }
           // 當天時刻只存在這台裝置，不寫進存檔；玩對方存檔時不記錄。
           if (!guestRef.current) saveDayProgress(slot, stamp, clockAtSave, todayAtSave);
@@ -3325,7 +3332,7 @@ export function App() {
     const pool = g2.staff.filter((st) => !g2.requests.some((r) => r.staffId === st.id && r.status === "pending"));
     const staff = (specificId != null ? g2.staff.find((st) => st.id === specificId) : undefined)
       ?? pool[Math.floor(Math.random() * pool.length)];
-    if (!staff) return;
+    if (!staff || !pool.includes(staff)) return;
     const otherBranches = g2.branches.filter((id) => id !== staff.branchId);
     const types: StaffRequest["type"][] = ["salary", "salary", "leave", "leave", "training", "promotion",
       ...(otherBranches.length ? ["transfer" as const] : [])];
@@ -3463,7 +3470,9 @@ export function App() {
       st.dept = undefined;
       st.zone = ROLE_ZONE[st.role];
       if (st.shift === "office" || st.shift === "serviceLate") st.shift = "morning";
-      st.mood = Math.min(100, st.mood + 8);
+      endRest(id);
+      const moveKey = `${gameRef.current.day}:${id}`;
+      if (!movedTodayRef.current.has(moveKey)) { movedTodayRef.current.add(moveKey); st.mood = Math.min(100, st.mood + 8); }
       sceneRef.current?.setStaff(staffModes());
       toast(`${st.name} 已調職到${city}店，開始在新城市學習經營。`);
       saveSoon(); bump();
@@ -3490,6 +3499,10 @@ export function App() {
       saveSoon(); bump();
     },
     onInviteMeeting: (id?: number) => {
+      if (id != null && gameRef.current.requests.some((r) => r.staffId === id && r.status === "pending")) {
+        toast("這位員工已有待處理的面談，請先批准或婉拒。");
+        return;
+      }
       if (!takeLimit(limitSlot(), "meeting", gameRef.current.day)) {
         toast(`今天已主動約談 ${LIMITS.meeting.max} 位員工，明天再約；員工自己提出的面談不受影響。`);
         return;
@@ -3515,7 +3528,7 @@ export function App() {
         st.mood = Math.min(100, st.mood + 12);
         toast(`批准 ${st.name} 調薪：日薪 +${fmt(req.amount)}，現在 ${fmt(st.wage)}（每週結算）。員工非常感謝！`);
       } else if (req.type === "leave") {
-        startLeave(st, g2.day + Math.max(0, req.amount - 1));
+        startLeave(st, Math.max(g2.day, (st.restUntilDay ?? 0) + 1) + Math.max(0, req.amount - 1)); // 已在休假就接著休
         endRest(st.id);
         st.energy = 100;
         st.mood = Math.min(100, st.mood + 14);
@@ -3595,7 +3608,6 @@ export function App() {
       const g2 = gameRef.current;
       const st = staffById(id); if (!st) return;
       st.warnings = (st.warnings ?? 0) + 1;
-      st.lastDisciplineDay = g2.day;
       if (kind === "verbal") {
         st.mood = Math.max(10, st.mood - 4);
         st.performance = Math.max(0, (st.performance ?? staffPerformance(st)) - 2);
@@ -3610,7 +3622,7 @@ export function App() {
         st.energy = 100;
         endRest(id);
         sceneRef.current?.setStaff(staffModes());
-        toast(`讓 ${st.name} 停職一天反省（累計警告 ${st.warnings} 次），今天不支薪，明天自動${st.leaveReturnShift === "off" ? "回到備用" : "回原班別"}，記得安排其他人補位。`);
+        toast(`讓 ${st.name} 停職一天反省（累計警告 ${st.warnings} 次），今天不支薪，${(st.restUntilDay ?? 0) > g2.day ? "之後接著休假，結束後" : "明天"}自動${st.leaveReturnShift === "off" ? "回到備用" : "回原班別"}，記得安排其他人補位。`);
       }
       beep(240, 0.16, "sawtooth", 0.04);
       saveSoon(); bump();
@@ -3622,7 +3634,6 @@ export function App() {
       if (!targets.length) return;
       for (const st of targets) {
         st.warnings = (st.warnings ?? 0) + 1;
-        st.lastDisciplineDay = g2.day;
         if (kind === "verbal") {
           st.mood = Math.max(10, st.mood - 4);
           st.performance = Math.max(0, (st.performance ?? staffPerformance(st)) - 2);
@@ -4385,7 +4396,8 @@ export function App() {
     const eligible = (st: Staff) =>
       st.lastDisciplineDay !== g.day && (st.restUntilDay ?? 0) < g.day
       && !(st.leavePendingDays && (st.leaveScheduledDay ?? 0) <= g.day);
-    const byQuality = [...roster].sort((a, c) =>
+    // 休假中與停職的人不排班，結束後自動回原位
+    const byQuality = roster.filter((st) => !offKind(st, g.day) || offKind(st, g.day) === "spare").sort((a, c) =>
       Number(eligible(c)) - Number(eligible(a))
       || (c.performance ?? 70) - (a.performance ?? 70)
       || (c.skill ?? 70) - (a.skill ?? 70));
@@ -4421,7 +4433,7 @@ export function App() {
     for (const st of roster) {
       const next: Shift = morningIds.has(st.id) ? "morning"
         : eveningIds.has(st.id) ? "evening" : "off";
-      if (next === "off" && st.leaveReturnShift) st.leaveReturnShift = "off"; // 班已由別人補上，休完留在備用
+      if (offKind(st, g.day) === "leave" || offKind(st, g.day) === "suspended") continue;
       if (st.shift !== next) {
         setPost(st, next, g.day);
         endRest(st.id);
@@ -4446,7 +4458,7 @@ export function App() {
   };
   // 手動人事調整：增加或縮減值班（每班 ±1 人、共 ±2 人）。
   // 增加先用休假員工，不足就招募新人（人數無限制）；縮減改休假
-  // 輪休不裁員，每班至少 6 人守關鍵崗位，不能再少。
+  // 不裁員，每班至少 6 人守關鍵崗位，不能再少。
   const adjustBranchOnDuty = (id: string, deltaPerShift: 1 | -1): void => {
     const g = gameRef.current;
     const b = BRANCHES.find((v) => v.id === id);
@@ -4559,11 +4571,13 @@ export function App() {
     return Math.max(0, plan.recommendedRoster - plan.rosterCount);
   };
   // 精簡備用人力：先顯示人數與資遣費，確認後才執行；資金不足時只處理付得起的人數。
-  const trimSpareOf = (id: string) => trimPlan(branchRoster(id), branchSetting(id).staff, gameRef.current.day);
+  // 至少留到目前的建議編制，免得付完資遣費又要花錢招人。
+  const trimTargetOf = (id: string): number => Math.max(branchSetting(id).staff, staffingPlanOf(id).recommendedRoster);
+  const trimSpareOf = (id: string) => trimPlan(branchRoster(id), trimTargetOf(id), gameRef.current.day);
   const askTrimSpare = (id: string): void => {
     const g = gameRef.current;
     const full = trimSpareOf(id);
-    const plan = trimPlan(branchRoster(id), branchSetting(id).staff, g.day, Math.max(0, g.money));
+    const plan = trimPlan(branchRoster(id), trimTargetOf(id), g.day, Math.max(0, g.money));
     if (!full.remove.length) { toast(`${cityOf(id)}店目前沒有多餘的備用人力。`); return; }
     if (!plan.remove.length) { toast(`資金不足以支付資遣費，${cityOf(id)}店暫時不能精簡。`); return; }
     const ids = new Set(plan.remove.map((st) => st.id));
@@ -4958,7 +4972,7 @@ export function App() {
       {
         id: "cost",
         title: "成本控管：止血虧損店",
-        desc: `關 ${lossPromo.length} 間虧損店宣傳；${overStaffed.length} 間超編店精簡值班（輪休不裁員）。`,
+        desc: `關 ${lossPromo.length} 間虧損店宣傳；${overStaffed.length} 間超編店精簡值班（改為備用，不裁員）。`,
         impact: `省宣傳 ${fmt(lossPromo.reduce((a, b) => a + b.promoCost, 0))}/日，另降薪資`,
         actionLabel: "套用成本控管策略",
         onApply: () => {
@@ -5272,7 +5286,7 @@ export function App() {
           const gap = gaps[0]!;
           const candidate = roster.find((st) => st.role === gap.role && st.shift === "off"
               && st.lastDisciplineDay !== g.day && (st.restUntilDay ?? 0) < g.day)
-            ?? roster.find((st) => st.role === gap.role && st.shift !== gap.shift
+            ?? roster.find((st) => st.role === gap.role && st.shift !== "off" && st.shift !== gap.shift
               && roster.filter((x) => x.role === gap.role && x.shift === st.shift).length >= 2);
           if (candidate) {
             setPost(candidate, gap.shift, g.day);
@@ -7248,7 +7262,7 @@ export function App() {
                                     className="rounded-full bg-[#dbeafe] px-3 py-1.5 text-xs font-black text-[#1d4ed8]">
                                     增加值班 +2
                                   </button>
-                                  <button type="button" aria-label={`縮減${b.city}店值班，每班減一人共減兩人，改輪休不裁員，每班至少六人`}
+                                  <button type="button" aria-label={`縮減${b.city}店值班，每班減一人共減兩人，改為備用不裁員，每班至少六人`}
                                     onClick={() => adjustBranchOnDuty(b.id, -1)}
                                     className="rounded-full bg-[#dcfce7] px-3 py-1.5 text-xs font-black text-[#166534]">
                                     縮減值班 -2
@@ -8645,7 +8659,7 @@ export function App() {
             <div className="mt-4 grid grid-cols-2 gap-2">
               <button type="button" onClick={() => setConfirmAction(null)}
                 className="rounded-2xl bg-slate-200 py-3 text-sm font-black text-slate-700">取消</button>
-              <button type="button" onClick={() => { const run = confirmAction.onYes; setConfirmAction(null); run(); }}
+              <button type="button" onClick={() => { if (confirmedRef.current === confirmAction) return; confirmedRef.current = confirmAction; setConfirmAction(null); confirmAction.onYes(); }}
                 className="rounded-2xl bg-[#17171c] py-3 text-sm font-black text-white">確定</button>
             </div>
           </div>
@@ -9413,6 +9427,8 @@ function StaffPanel(props: {
   const [shiftFilter, setShiftFilter] = useState<"all" | Shift>("all");
   const [selected, setSelected] = useState<Set<number>>(new Set());
   const [expandedId, setExpandedId] = useState<number | null>(null);
+  const isCurrentPost = (s: Staff, shift: Shift): boolean =>
+    s.shift === shift && (shift !== "off" || offKind(s, g.day) === "spare");
   const visibleRoster = shiftFilter === "all" ? roster : roster.filter((x) => x.shift === shiftFilter);
   const missingCoverage = isHq
     ? HQ_DEPARTMENTS.flatMap((dept) => {
@@ -9465,7 +9481,7 @@ function StaffPanel(props: {
     <div>
       <div className="mb-3">
         <ExpandableText label="員工輪班說明" className="text-sm leading-relaxed text-slate-600"
-          text={`開幕編制 ${STAFF_PER_BRANCH} 人、人數與營收無限制（依盈利建議編制，可增減值班），點選個別員工資訊，下方就能直接選擇各種獎勵或懲戒。目前已開幕 ${g.branches.length} 間、基本編制 ${staffTotalForBranches(g.branches.length)} 人、全公司共 ${g.staff.length} 人（含獨立製造廠 10 人＋總部八部門 ${HQ_STAFF_COUNT} 人，只在台北）。先選擇分店，再用班別篩選選擇輪班人員：分店可勾選多人一次改早／晚／休假，15:00 自動換晚班；總部無晚班：八部門每部門 ${HQ_STAFF_PER_DEPT} 人固定班 9-18，只有客服部輪班覆蓋 9-21（3 人 9-18＋3 人 12-21）。考勤評分點選式：點優良／達標／不達標／嚴重分級看名單；帶薪休假監控隨時列出無職務帶薪休假佔資源員工，可點選逐人或多選一鍵解除職務並開除。`} />
+          text={`開幕編制 ${STAFF_PER_BRANCH} 人、人數與營收無限制（依盈利建議編制，可增減值班），點選個別員工資訊，下方就能直接選擇各種獎勵或懲戒。目前已開幕 ${g.branches.length} 間、基本編制 ${staffTotalForBranches(g.branches.length)} 人、全公司共 ${g.staff.length} 人（含獨立製造廠 10 人＋總部八部門 ${HQ_STAFF_COUNT} 人，只在台北）。先選擇分店，再用班別篩選選擇輪班人員：分店可勾選多人一次改早／晚／備用，15:00 自動換晚班；總部無晚班：八部門每部門 ${HQ_STAFF_PER_DEPT} 人固定班 9-18，只有客服部輪班覆蓋 9-21（3 人 9-18＋3 人 12-21）。考勤評分點選式：點優良／達標／不達標／嚴重分級看名單；帶薪休假監控隨時列出無職務帶薪休假佔資源員工，可點選逐人或多選一鍵解除職務並開除。`} />
       </div>
       <button type="button" aria-label="開啟全部分店員工集中管理，處理考勤控管、人員缺失與績效低於八十、高於九十的員工"
         onClick={props.onOpenCentralHr}
@@ -9649,8 +9665,8 @@ function StaffPanel(props: {
       </section>
       <div className="mb-2 grid grid-cols-4 gap-1.5" role="group" aria-label="依班別篩選員工">
         {(isHq
-          ? ([["all", "全部"], ["office", "固定班 9-18"], ["serviceLate", "客服晚段"], ["off", "休假／備用"]] as const)
-          : ([["all", "全部"], ["morning", "早班"], ["evening", "晚班"], ["off", "休假／備用"]] as const)).map(([key, label]) => {
+          ? ([["all", "全部"], ["office", "固定班 9-18"], ["serviceLate", "客服晚段"], ["off", "未上班"]] as const)
+          : ([["all", "全部"], ["morning", "早班"], ["evening", "晚班"], ["off", "未上班"]] as const)).map(([key, label]) => {
           const count = key === "all" ? roster.length : roster.filter((x) => x.shift === key).length;
           const active = shiftFilter === key;
           return (
@@ -9838,11 +9854,11 @@ function StaffPanel(props: {
                 {(isHq
                   ? ([["office", "依制度排班"], ["off", "備用"]] as const)
                   : ([["morning", "早班"], ["evening", "晚班"], ["off", "備用"]] as const)).map(([shift, label]) => (
-                  <button key={shift} type="button" aria-pressed={s.shift === shift}
+                  <button key={shift} type="button" aria-pressed={isCurrentPost(s, shift)}
                     aria-label={`將${s.name}排為${label}`}
                     onClick={() => props.onSetShift(s.id, shift)}
-                    className={`rounded-xl py-2 text-xs font-black ${s.shift === shift ? "bg-[#17171c] text-white" : "bg-[#ffe4ef] text-[#17171c]"}`}>
-                    {label}{s.shift === shift ? "・目前" : ""}
+                    className={`rounded-xl py-2 text-xs font-black ${isCurrentPost(s, shift) ? "bg-[#17171c] text-white" : "bg-[#ffe4ef] text-[#17171c]"}`}>
+                    {label}{isCurrentPost(s, shift) ? "・目前" : ""}
                   </button>
                 ))}
               </div>

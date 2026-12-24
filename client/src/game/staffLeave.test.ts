@@ -43,3 +43,6 @@ test("精簡只動備用，保留預備、目標人數與每個職位", () => {
   expect(trimPlan(roster, 19, 10, 6000).remove.length).toBe(2); expect(trimPlan(roster, 100, 10).remove.length).toBe(0);
   expect(offSummary(roster, 10)).toBe("休假 1 人・備用 41 人");
 });
+test("值班的人殘留舊班別時，休完回到目前班別", () => {
+  const s = who(1, "morning", { leaveReturnShift: "evening" }); startLeave(s, 5); endLeaveIfDue(s, 6); expect(s.shift).toBe("morning");
+});
