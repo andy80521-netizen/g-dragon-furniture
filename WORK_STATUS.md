@@ -10,9 +10,9 @@
 
 ## 最新版
 
-- 分支：`claude/gameplay-overhaul`
-- 正式版：任務 004，commit `f3685a7e450eb995b29e59f30a538d1de0bf5e5f`（Hu 於 2026-12-24 告知已上線）
-- 注意：PR #1 尚未合併，`main` 的遊戲程式仍是舊版，不要從 `main` 開始修改。
+- 分支：`main`（PR #1 已於 2026-12-24 合併，新修改一律從 `main` 開新分支）
+- 正式版：任務 004，commit `f3685a7e450eb995b29e59f30a538d1de0bf5e5f`（Hu 告知已上線）。`main` 的遊戲程式與它相同
+- 舊分支 `claude/gameplay-overhaul` 不再使用
 
 ## 登記範例
 
