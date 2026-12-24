@@ -6,7 +6,8 @@
 import * as THREE from "three";
 import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
 import { Crowd, type CrowdLook } from "./crowd";
-import { makeUniformPerson } from "./uniform";
+import { makeStaffHat } from "./staffHats";
+import { loadStaffModels, makeUniformPerson, type UniformPerson } from "./uniform";
 import { INTERACTABLES, MAP_SCALE, ZONES, zoneAt, type WeatherKind, type ZoneId } from "./data";
 
 export interface SaleResult { converted: boolean; amount: number; productName: string }
@@ -110,7 +111,8 @@ interface Person {
   walkPhase: number;
   accessories?: Record<string, THREE.Group>;
   accessoryBuilders?: Record<string, () => THREE.Group>;
-  setUniformRole?: (role: string | null) => void;
+  // 店員的寫實模型才有：換職位帽與識別證、關節彎曲、遠近細緻度
+  uniform?: Pick<UniformPerson, "setUniformRole" | "flex" | "setDetail">;
   mats?: { shirt: THREE.MeshStandardMaterial; pants: THREE.MeshStandardMaterial;
     skin: THREE.MeshStandardMaterial; hair: THREE.MeshStandardMaterial };
 }
@@ -783,13 +785,13 @@ function animatePerson(p: Person, dt: number, moving: boolean) {
   lerp(p.legL, s); lerp(p.legR, -s); lerp(p.armL, -s * 0.75); lerp(p.armR, s * 0.75);
   p.body.position.y = moving ? Math.abs(Math.sin(p.walkPhase)) * 0.05 : 0;
   p.body.rotation.z = moving ? Math.sin(p.walkPhase) * 0.03 : 0;
+  p.uniform?.flex(moving, dt);
 }
 
 // Role outfits worn over the base uniform: security vest + radio, chef hat +
 // white apron, restaurant server burgundy apron + tray. Toggled by role so
 // staff (and the player trying a role) read instantly.
-// uniformed：穿黑金雛菊制服的店員只加帽子與手持工具，不再蓋上職位色背心
-function addRoleAccessories(p: Person, uniformed = false) {
+function addRoleAccessories(p: Person) {
   const mk = () => { const g = new THREE.Group(); g.visible = false; p.body.add(g); return g; };
   const builders: Record<string, () => THREE.Group> = {};
   const define = (name: string, build: (g: THREE.Group) => void) => {
@@ -798,7 +800,6 @@ function addRoleAccessories(p: Person, uniformed = false) {
   // apron/vest panels front + back in the role colour, so every job reads
   // instantly from any angle
   const vest = (g: THREE.Group, color: string, stripe?: string) => {
-    if (uniformed) return;
     part(g, boxGeo(0.46, 0.68, 0.04), mat(color, 0.82, "fabric"), 0, 1.17, 0.185);
     part(g, boxGeo(0.46, 0.68, 0.04), mat(color, 0.82, "fabric"), 0, 1.17, -0.185);
     part(g, boxGeo(0.3, 0.16, 0.045), mat(shade(color, 0.78), 0.82, "fabric"), 0, 0.96, 0.195);
@@ -836,7 +837,6 @@ function addRoleAccessories(p: Person, uniformed = false) {
 
   });
   define("manager", (manager) => {
-  if (uniformed) return; // 店長制服相同，用金色識別證區分
   vest(manager, "#17171c", "#f5c542");
   for (const sx of [-1, 1]) part(manager, boxGeo(0.2, 0.045, 0.16),
     mat("#d4a017", 0.35, undefined, undefined, 1, 0.8), sx * 0.3, 1.54, 0); // 金肩章（階級）
@@ -861,10 +861,8 @@ function addRoleAccessories(p: Person, uniformed = false) {
   vest(cashier, "#d14d8b", "#ffffff");
   headset(cashier);
   part(cashier, boxGeo(0.24, 0.18, 0.09), mat("#4c1d95", 0.7, "fabric"), 0, 0.92, 0.22); // money pouch
-  if (!uniformed) {
-    const coin = part(cashier, cylGeo(0.045, 0.045, 0.02, 14), mat("#f7c948", 0.3, undefined, undefined, 1, 0.8), 0.17, 1.3, 0.21);
-    coin.rotation.x = Math.PI / 2;
-  }
+  const coin = part(cashier, cylGeo(0.045, 0.045, 0.02, 14), mat("#f7c948", 0.3, undefined, undefined, 1, 0.8), 0.17, 1.3, 0.21);
+  coin.rotation.x = Math.PI / 2;
 
   });
   define("assembly", (assembly) => {
@@ -872,8 +870,8 @@ function addRoleAccessories(p: Person, uniformed = false) {
   part(assembly, boxGeo(0.5, 0.14, 0.3), mat("#78350f", 0.7, "leather"), 0, 0.9, 0.05); // tool belt
   part(assembly, cylGeo(0.025, 0.025, 0.3, 10), mat("#c2410c", 0.5), 0.28, 0.82, 0.16).rotation.z = 0.3; // screwdriver
   part(assembly, boxGeo(0.07, 0.26, 0.05), mat("#8b98a5", 0.35, undefined, undefined, 1, 0.8), -0.28, 0.8, 0.16); // wrench
-  part(assembly, sphGeo(0.245, 22, 14), mat("#f7c948", 0.55), 0, 1.99, -0.01, 1, 0.72, 1); // safety helmet
-  part(assembly, cylGeo(0.29, 0.3, 0.045, 22), mat("#f7c948", 0.6), 0, 1.93, -0.01);
+  part(assembly, boxGeo(0.2, 0.07, 0.24), mat("#f7c948", 0.6), 0, 2.02, 0.02); // safety helmet brim
+  part(assembly, sphGeo(0.21, 18, 12), mat("#f7c948", 0.55), 0, 2.04, -0.01, 1, 0.72, 1);
 
   });
   define("service", (service) => {
@@ -892,12 +890,10 @@ function addRoleAccessories(p: Person, uniformed = false) {
   });
   define("security", (security) => {
   vest(security, "#17171c", "#f5c542");
-  if (!uniformed) for (const sx of [-1, 1]) part(security, boxGeo(0.18, 0.04, 0.15),
+  for (const sx of [-1, 1]) part(security, boxGeo(0.18, 0.04, 0.15),
     mat("#d4a017", 0.35, undefined, undefined, 1, 0.8), sx * 0.3, 1.54, 0); // 金肩章
-  if (!uniformed) {
-    const badge = part(security, cylGeo(0.05, 0.05, 0.025, 16), mat("#f7c948", 0.3, undefined, undefined, 1, 0.8), -0.15, 1.44, 0.22);
-    badge.rotation.x = Math.PI / 2;
-  }
+  const badge = part(security, cylGeo(0.05, 0.05, 0.025, 16), mat("#f7c948", 0.3, undefined, undefined, 1, 0.8), -0.15, 1.44, 0.22);
+  badge.rotation.x = Math.PI / 2;
   part(security, boxGeo(0.09, 0.16, 0.06), mat("#111827", 0.5), 0.3, 1.52, 0.1); // radio
   part(security, cylGeo(0.008, 0.008, 0.22, 6), mat("#111827", 0.5), 0.33, 1.68, 0.1);
   part(security, cylGeo(0.035, 0.045, 0.16, 12), mat("#1f2937", 0.45), -0.3, 0.86, 0.18).rotation.z = 0.4; // flashlight
@@ -919,7 +915,7 @@ function addRoleAccessories(p: Person, uniformed = false) {
   });
   define("server", (server) => {
   vest(server, "#17171c", "#f7a8c4");
-  if (!uniformed) for (const sx of [-1, 1]) {
+  for (const sx of [-1, 1]) {
     const bow = part(server, boxGeo(0.09, 0.055, 0.03), mat("#111827", 0.7), sx * 0.055, 1.57, 0.2);
     bow.rotation.z = sx * 0.4;
   }
@@ -955,7 +951,7 @@ function addRoleAccessories(p: Person, uniformed = false) {
   p.accessoryBuilders = builders;
 }
 function setPersonRole(p: Person, role: string | null) {
-  p.setUniformRole?.(role);
+  p.uniform?.setUniformRole(role);
   if (!p.accessories) return;
   const key = role && role.startsWith("hq") ? "manager" : role;
   if (key && !p.accessories[key] && p.accessoryBuilders?.[key]) {
@@ -5277,15 +5273,18 @@ export function createScene(canvas: HTMLCanvasElement, cb: SceneCallbacks): Scen
   interface StaffNpc { person: Person; mode: StaffMode; zone: ZoneId; target: THREE.Vector2; path: THREE.Vector2[]; wait: number; id: number; role: string; patrolIdx: number }
   const STAFF_POOL = 54; // branch representatives (up to 36 rendered; roster unlimited) + factory 10 + 8 HQ department heads
   const staffNpcs: StaffNpc[] = [];
+  void loadStaffModels(async () => {
+    const [male, female] = await Promise.all([import("./staffModels/male"), import("./staffModels/female")]);
+    return { male: male.default, female: female.default };
+  });
   for (let i = 0; i < STAFF_POOL; i++) {
     const female = i % 2 === 1;
-    const p: Person = makeUniformPerson({
+    const model = makeUniformPerson({
       skin: ["#f2c49b", "#e8b088", "#c98a5e", "#f7d2ae"][i % 4]!,
       hair: ["#2b211b", "#4a2f1d", "#111111", "#6b4423", "#3b2a20"][i % 5]!,
-      hairStyle: female ? (i % 4 === 1 ? 2 : 1) : (i % 4 === 0 ? 0 : 3),
       female,
-    }, i + 1);
-    addRoleAccessories(p, true);
+    }, i + 1, makeStaffHat);
+    const p: Person = { ...model, uniform: model };
     p.group.visible = false;
     scene.add(p.group);
     staffNpcs.push({ person: p, mode: "off", zone: "entrance", target: new THREE.Vector2(0, 0), path: [], wait: Math.random() * 3, id: i, role: "", patrolIdx: i });
@@ -7203,6 +7202,7 @@ export function createScene(canvas: HTMLCanvasElement, cb: SceneCallbacks): Scen
           // drawn from the mall, mall/factory staff not from the HQ office.
           npc.person.group.visible = personVisibleAt(
             npc.person.group.position.x, npc.person.group.position.z);
+          npc.person.uniform?.setDetail(Math.hypot(npc.person.group.position.x - playerPos.x, npc.person.group.position.z - playerPos.y));
           npc.wait -= dt;
           // 警衛追捕扒手：值班警衛自動衝向逃跑的扒手攔截
           if (npc.role === "security" && npc.mode === "work" && incident?.type === "thief" && incident.thiefState === "fleeing") {
