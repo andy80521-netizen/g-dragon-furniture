@@ -2,7 +2,7 @@
 
 ## 任務 008：店員真人比例模型、新制服與髮型臉型混搭
 
-- 狀態：待驗證（Hu 已確認外觀，2026-12-25）
+- 狀態：部分通過（Hu 這邊本地合成驗證完成，待 Hu 決定是否合併/上線；正式 SDK 建置、手機實機畫面與流暢度未驗證）
 - 日期：2026-12-25
 - 分支：`hu/staff-uniform`（從 `main` 開出，已含任務 005～007）
 - Commit：`72b9ac7be5a7b41cb41a7fa40001109be8f99aa5`（取代舊的 `5ba2287`、`8b3211a`；Hu 決定驗證通過後才合併）
@@ -27,7 +27,17 @@
 7. 主控台沒有錯誤。若店員是舊的圍裙造型，代表新模型載入失敗，請附主控台訊息。
 
 ### 驗證結果
-（待填）
+Muse 於 2026-12-25 在 Hu 這邊本地驗證，鎖定指定 commit 72b9ac7（`hu/staff-uniform`，PR #5，未合併）。與任務 007 commit 8dfc2ba 相比只改 client 外觀相關檔案（App.tsx、gameplay.ts/test、scene.ts、uniform.ts、staffHats.ts、staffModels/）與 tools/models 產生工具及文件；server、drizzle、存檔欄位未改。全程未動 Sunny/Hu 真實存檔、未執行 seedHuTestSave／restoreReportedProgress／resetGame、未合併 PR、未覆蓋正式版、未上線、未傳訊息給 Sunny；測試用合成資料與程式碼層級檢查。
+
+1. 型別/測試/建置/程式包：部分通過。30 項規則測試 30 pass/0 fail（398 expect，含新測試「店員外觀跟著名字：同名永遠一樣、男女符合名字、各款都用得到」）；client/server tsc（dev stub 型別）exit 0；build:server 成功（189 modules，actions.js 186.26 KB，與任務 007 相同）；等效 client 打包（splitting）成功：主包 main.js 2.0 MB（gzip 約 0.59 MB，與任務 007 相當），模型為動態載入的獨立 chunk，male 2.1 MB（gzip 約 1.47 MB）、female 2.2 MB（gzip 約 1.55 MB），合計 gzip 約 3.0 MB，進店建立場景時才 import，不拖慢開始畫面；本地 import 兩模型資料約 19 ms（桌面，未含貼圖解碼與網格建立）。正式 `@hatch/space-sdk` 建置仍未驗證（本地只有 dev stub），需 Muse Space 正式環境；手機開啟時間未實測。
+2. 手機進店畫面：未實機驗證。程式碼層級：店員池 54 人全用 makeUniformPerson 新模型，flex() 依走路狀態彎膝蓋（shin/foot）與手肘（fore），坐下小腿垂直，站著有呼吸/頭部微動；距離超過 17 切遠距 LOD。近看臉/頭髮/制服是否破圖、脖子分界線需手機實機或正式 Space 截圖確認。
+3. 戴帽頭髮穿出：程式碼層級通過。帽子 covers 時 tuckHair 把頭髮收進帽內，且頭頂髮束排在索引最後、戴帽時 drawRange 不畫該段；實際畫面未實機確認。
+4. 總部與工廠：程式碼層級通過。總部（hq 角色）與工廠（designer/developer/production/manufacturing/tester）店員同走新模型池，職位帽/背心經 setUniformRole 套用，識別證總部金色、工廠古銅色；工廠工作台站位邏輯未改。實際動作畫面未實機確認。
+5. 流暢度：未實機驗證。程式碼層級有省效能設計：身體/頭部各近遠兩 LOD、幾何共用與快取（上限 260 張臉清理）、沒上場店員不長頭髮、固定 boundingSphere；第一次看到店員需載入約 3.0 MB（gzip）模型 chunk 並解貼圖，是否卡一下需手機實機與任務 007 版對照。
+6. 長相固定/存檔不變：合成驗證通過。staffAppearance 只由名字算出（FNV hash），合成 40 個男女名字：同名兩次結果完全相同、男女判斷全對，臉/髮型/髮色 0–5 六款都用得到；不在名單的名字由算式決定且固定。App.tsx 以員工 id+name 為 key 同步外觀，換班/換店回來同一人同長相（程式碼層級）。外觀不寫入存檔，存檔欄位與 server 未改，存檔內容與修改前相同。
+7. 主控台錯誤/載入失敗退回：程式碼層級通過。loadStaffModels 失敗時店員換回簡單模型（舊圍裙造型）不會消失；本地測試與打包無錯誤。實機主控台未驗證；若實機看到舊圍裙造型即代表新模型載入失敗，請附主控台訊息。
+
+結論：程式面（外觀固定、男女模型、帽子遮髮、總部/工廠制服、載入失敗退回、存檔不變、程式包分拆）本地合成驗證通過；合併/上線前仍缺正式 SDK 建置、手機實機進店畫面（破圖/脖子/帽子）與人多時流暢度對照。由 Hu 決定是否合併 PR #5 與上線，決定前不合併、不覆蓋正式版。
 
 ## 任務 007：人事編排、共用庫存、總部名冊
 
