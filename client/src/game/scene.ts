@@ -11,7 +11,7 @@ import { DESK_SHARE, HELP_SHARE } from "./gameplay";
 import { planRest, planWork, type Guest, type WorkStep } from "./staffWork";
 import { LUX, luxSpec, type MatSpec } from "./luxPalette";
 import { applyLook, batchStatic, staticSolidMaterial } from "./staticBatch";
-import { buildTaipeiInterior, paintDaisy, paintDaisyCloth, paintMarble } from "./taipeiInterior";
+import { buildTaipeiInterior, paintDaisy, paintDaisyCloth, paintLuxBox, paintMarble, type LuxPlaces } from "./taipeiInterior";
 import { loadStaffModels, makeUniformPerson, pumpStaffModels, STAFF_HAIR_FEMALE, STAFF_HAIR_MALE, type StaffLook, type UniformPerson } from "./uniform";
 import { staffAppearance, type StaffAppearance } from "./gameplay";
 import { INTERACTABLES, MAP_SCALE, ZONES, zoneAt, type WeatherKind, type ZoneId } from "./data";
@@ -133,7 +133,7 @@ export type TexKind =
   | "wood" | "fabric" | "marble" | "tile" | "rug" | "floral" | "stripe"
   | "cardboard" | "speckle" | "leather" | "grass" | "screen" | "weave"
   | "plank" | "concrete" | "asphalt" | "panel"
-  | "daisy" | "luxmarble" | "luxscreen"; // 台北黑金內裝
+  | "daisy" | "luxmarble" | "luxscreen" | "luxcard"; // 台北黑金內裝
 
 // GD 雛菊商標：白/粉花瓣＋黑花心（不使用任何真人肖像）
 function drawDaisy(ctx: CanvasRenderingContext2D, x: number, y: number, r: number,
@@ -289,6 +289,7 @@ function makeTexture(kind: TexKind, base: string, accent = "#ffffff"): THREE.Can
   };
   if (kind === "daisy") paintDaisyCloth(ctx, S, base);
   else if (kind === "luxmarble") paintMarble(ctx, S, base, accent);
+  else if (kind === "luxcard") paintLuxBox(ctx, S, base);
   else if (kind === "luxscreen") paintDaisy(ctx, S / 2, S / 2, S * 0.42, "#e9e2d4", "#1a1712");
   else if (kind === "wood") {
     woodGrain(42, 0.55);
@@ -1863,7 +1864,9 @@ export function createScene(canvas: HTMLCanvasElement, cb: SceneCallbacks): Scen
     sign([zn.name, zn.en], isStaff ? "#b91c1c" : BLUE, isStaff ? "#ffffff" : YELLOW, cx, 4.55, cz, 4.6, 0, 0.24, overheadGroup);
   }
   // low showroom partition walls with painted colours (vignette backdrops)
+  const luxPlaces: LuxPlaces = { walls: [], counters: [] };
   function vignetteWall(x: number, z: number, len: number, ry: number, color: string) {
+    luxPlaces.walls.push({ x: x * MAP_SCALE, z: z * MAP_SCALE, w: len, ry });
     const g = groupAt(x, z, ry);
     addBox(g, len, 2.9, 0.18, color, 0, 1.45, 0, { collide: true, rough: 0.94, tex: "speckle", repeat: 3 });
     addBox(g, len, 0.12, 0.26, "#ffffff", 0, 2.94, 0, { shadow: false });
@@ -2156,6 +2159,7 @@ export function createScene(canvas: HTMLCanvasElement, cb: SceneCallbacks): Scen
   }
   function counter(x: number, z: number, ry: number, w: number, color = BLUE, label?: string) {
     const g = groupAt(x, z, ry);
+    if (Math.abs(x) < 30 && z < 22) luxPlaces.counters.push({ x: x * MAP_SCALE, z: z * MAP_SCALE, w, ry });
     addBox(g, w, 1.02, 0.9, color, 0, 0.51, 0, { collide: true, tex: "speckle", repeat: 1.6, rough: 0.6 });
     addBox(g, w + 0.14, 0.08, 1.04, "#f8f6f1", 0, 1.06, 0, { tex: "marble", rough: 0.28, repeat: 1.6 });
     addBox(g, w, 0.13, 0.93, YELLOW, 0, 0.93, 0, { shadow: false });
@@ -5051,18 +5055,29 @@ export function createScene(canvas: HTMLCanvasElement, cb: SceneCallbacks): Scen
     { h: 21,   sky: "#101a33", sun: "#aebfff", sunI: 0.16, hemiI: 0.36, fillI: 0.16, envI: 0.12, expo: 1.0 },
   ];
   // 台北店黑金夜景內裝（其他分店維持原樣）
-  const taipeiInterior = buildTaipeiInterior(renderer);
+  const taipeiInterior = buildTaipeiInterior(renderer, luxPlaces);
   scene.add(taipeiInterior.solids, taipeiInterior.glows);
   for (const c of taipeiInterior.colliders) colliders.push({ ...c, lux: true });
   let luxMix = 0, luxStepped = -1;
   const NIGHT_LIGHTS = nightLights.map((pl) => pl.position.toArray() as [number, number, number]);
-  const LUX_LIGHTS: [number, number, number][] = [[-70, 6.2, 53], [-55, 6.2, 34], [-20, 6.2, 44], [55, 6.2, 44], [-62, 6.2, -6], [30, 6.2, 0], [-10, 6.2, -44]];
+  // 店內燈位比燈多：只點亮離玩家最近的七處，每處照 38 公尺內，換燈時看不出來
+  const LUX_SPOTS: [number, number][] = [[-70, 53], [-55, 34], [-22, 46], [10, 40], [36, 56], [68, 34], [78, 57], [-69, 2], [-26, -3], [8, 0], [32, -14], [66, 3], [-67, -45], [-25, -48], [13, -49], [36, -40], [59, -38], [80, -42]];
+  let luxLights = LUX_SPOTS.slice(0, 7);
+  const litFrom = new THREE.Vector2(1e6, 0);
+  function placeLights() {
+    const lux = luxMix > 0.5;
+    nightLights.forEach((pl, i) => { if (lux) pl.position.set(luxLights[i]![0], 6.2, luxLights[i]![1]); else pl.position.set(...NIGHT_LIGHTS[i]!); pl.distance = lux ? 38 : 115; });
+  }
   let baseFov = 94, runBoost = 1;
   function updateLuxMix() {
     const { x, y: z } = playerPos, indoors = isTaipeiBranch && Math.abs(x) < 91 && z > -66.5;
     luxMix = indoors ? THREE.MathUtils.clamp((70.5 - z) / 5, 0, 1) : 0;
     const step = Math.round(luxMix * 24);
     if (step !== luxStepped) { luxStepped = step; applyEnvironment(); camera.fov = baseFov - luxMix * 12; camera.updateProjectionMatrix(); }
+    if (indoors && litFrom.distanceToSquared(playerPos) > 9) {
+      litFrom.copy(playerPos); const far = ([a, b]: [number, number]) => (a - x) ** 2 + (b - z) ** 2;
+      luxLights = [...LUX_SPOTS].sort((a, b) => far(a) - far(b)).slice(0, 7); placeLights();
+    }
     taipeiInterior.setReflections(luxMix > 0.2 && quality !== "smooth");
   }
   const tmpColorA = new THREE.Color();
@@ -5154,10 +5169,10 @@ export function createScene(canvas: HTMLCanvasElement, cb: SceneCallbacks): Scen
       fill.intensity = to(fill.intensity, 0.35 * on); scene.environmentIntensity = to(envI, 0.9 * on);
       renderer.toneMappingExposure = to(expo, 1.12);
       fog.near = to(fog.near, 400); fog.far = to(fog.far, 1200);
-      for (const pl of nightLights) pl.intensity = to(pl.intensity, 42 * on);
+      for (const pl of nightLights) pl.intensity = to(pl.intensity, 70 * on);
     } else { sun.shadow.intensity = 1; hemi.groundColor.set("#cbb894"); }
     scene.environment = inside > 0.5 ? taipeiInterior.environment : environmentTexture;
-    nightLights.forEach((pl, i) => pl.position.set(...(inside > 0.5 ? LUX_LIGHTS : NIGHT_LIGHTS)[i]!));
+    placeLights();
     lampGlowMat.opacity = lampLevel * 0.85;
     rain.visible = w === "rain" && luxMix < 0.5; // 台北店有天花板，雨雪不飄進店裡
     snow.visible = w === "snow" && luxMix < 0.5;
@@ -7660,6 +7675,8 @@ export function createScene(canvas: HTMLCanvasElement, cb: SceneCallbacks): Scen
     const skip = new Set<THREE.Object3D | null>([annexGroup, corridorGroup, closureGroup, hqGroup, hqInteriorGroup, logisticsGroup, factoryCampusGroup,
       eastCorridorGroup, eastClosureGroup, westClosureGroup, emergencyGroup, waterSignGroup]);
     const changingText = new Set<THREE.Object3D>(celebritySurfaces), luxText = new Map<string, THREE.MeshBasicMaterial>();
+    const luxBranchSign = new THREE.MeshBasicMaterial({ map: textTexture(["台北店 TAIPEI", "黑金夜景・雛菊花園・地標 台北101"], "#141317", "#e9c988", 1024, 256) });
+    const inWalls = (o: THREE.Object3D | null) => { for (; o; o = o.parent) if (o === wallGroup) return true; return false; };
     const size = new THREE.Vector3(), centre = new THREE.Vector3(), bounds = new THREE.Box3();
     world.updateMatrixWorld(true);
     const mark = (o: THREE.Object3D) => {
@@ -7668,7 +7685,13 @@ export function createScene(canvas: HTMLCanvasElement, cb: SceneCallbacks): Scen
       const mesh = o as THREE.Mesh, m = mesh.material as THREE.MeshStandardMaterial | undefined;
       if (!mesh.isMesh || !m || mesh.userData.lux) return;
       bounds.setFromObject(mesh, false).getCenter(centre); bounds.getSize(size);
-      if (Math.abs(centre.x) > 91.3 || centre.z < -67.3 || centre.z > 67.5) return;
+      const indoors = Math.abs(centre.x) < 91.3 && centre.z > -67.3 && centre.z < 67.5;
+      // 門面：外牆、招牌、遮陽棚、花壇與燈柱；停車場、遊戲區、得來速車道不變
+      const facade = !indoors && centre.z > -46 && centre.z < 79.5 && Math.abs(centre.x) < 132
+        && (inWalls(mesh) || (!!mesh.userData.sign && centre.z < 72) || (Math.abs(centre.x) < 92 && centre.z > 67 && size.y > 0.06));
+      if (!indoors && !facade) return;
+      if (m === themeAccentMat || m === themeSecondaryMat) { mesh.userData.lux = mat(m === themeAccentMat ? LUX.black : LUX.gold, 0.35, undefined, undefined, 1, m === themeAccentMat ? 0.1 : 0.85); return; }
+      if (m as THREE.Material === branchSignMat) { mesh.userData.lux = luxBranchSign; return; }
       const label = mesh.userData.sign as { lines: string[]; bg: string; fg: string; hRatio: number } | undefined;
       if (label) {
         const clear = label.bg === "transparent";

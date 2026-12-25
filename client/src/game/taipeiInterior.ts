@@ -49,6 +49,13 @@ export function paintDaisyCloth(c: CanvasRenderingContext2D, s: number, base: st
     paintDaisy(c, x * s, y * s, k * s, light ? "#1b1a1d" : "#fbf6ea", light ? GOLD : "#17161a");
   for (let i = 0; i < 26; i++) { c.fillStyle = "rgba(201,154,63,.5)"; c.fillRect(r() * s, r() * s, 1.6, 1.6); }
 }
+/** 倉庫紙箱：米白盒身、黑帶、金字 */
+export function paintLuxBox(c: CanvasRenderingContext2D, s: number, base: string) {
+  c.fillStyle = base; c.fillRect(0, 0, s, s); c.fillStyle = "#1b1a1d"; c.fillRect(s * 0.45, 0, s * 0.1, s); c.fillRect(0, s * 0.85, s, s * 0.15);
+  c.fillStyle = "#b98f4a"; c.fillRect(s * 0.44, 0, s * 0.012, s); c.fillRect(s * 0.55, 0, s * 0.012, s); c.fillRect(0, s * 0.84, s, s * 0.012);
+  c.fillStyle = "#e9c988"; c.font = `900 ${s * 0.072}px "Noto Sans TC", sans-serif`; c.textAlign = "center"; c.fillText("G-Dragon FURNITURE", s / 2, s * 0.95);
+  paintDaisy(c, s * 0.23, s * 0.36, s * 0.17, "#1b1a1d", "#d6ae6c"); paintDaisy(c, s * 0.78, s * 0.58, s * 0.13, "#fffaf0", "#17161a");
+}
 /** 大理石：深底細脈，或米白底金脈 */
 export function paintMarble(c: CanvasRenderingContext2D, s: number, base: string, vein: string) {
   const r = random(base.length * 97 + vein.length), dark = base === "#121114";
@@ -142,7 +149,9 @@ const MIRROR_FRAGMENT = `
 #endif
 `;
 
-export function buildTaipeiInterior(renderer: THREE.WebGLRenderer): TaipeiInterior {
+/** 賣場原有的展示牆與櫃台位置（公尺），用來加燈帶 */
+export interface LuxPlaces { walls: { x: number; z: number; w: number; ry: number }[]; counters: { x: number; z: number; w: number; ry: number }[] }
+export function buildTaipeiInterior(renderer: THREE.WebGLRenderer, places: LuxPlaces): TaipeiInterior {
   const solids = new THREE.Group(), glows = new THREE.Group(), colliders: LuxCollider[] = [];
   solids.name = "taipei-solids"; glows.name = "taipei-glows";
   const mats = new Map<string, THREE.MeshStandardMaterial>();
@@ -487,7 +496,37 @@ export function buildTaipeiInterior(renderer: THREE.WebGLRenderer): TaipeiInteri
   // ================= 內牆飾板、地上的雛菊 =================
   box(182, 3.9, 0.1, matte, 0, 5.65, 67.2); // 店面玻璃上方的內側
   const wallDaisies = (g: THREE.Group, w: number, k: number) => { for (let i = 0; i < k; i++) { const x = -w / 2 + ((i + 0.5) * w) / k; daisy(g, x, 5.4 + Math.sin(i * 2.3) * 0.7, 0, i % 3 === 0 ? 0.95 : 0.55, i % 4 === 2); } };
-  wallDaisies(at(-22, 0, 67.12, Math.PI), 80, 12); wallDaisies(at(0, 0, -66.4), 60, 9); wallDaisies(at(90.6, 0, 0, -Math.PI / 2), 120, 16);
+  wallDaisies(at(-22, 0, 67.12, Math.PI), 80, 12); 
+  // 北牆與東牆：一格一格的發光拱框，雛菊大小錯落
+  const bay = (g: THREE.Group, x: number, w: number, k: number) => { arch(g, x, 0.1, 0.02, w, 6.8, 2.2, 2.2); if (k % 2) { daisy(g, x - w * 0.18, 5, 0.05, 1); daisy(g, x + w * 0.24, 4.1, 0.05, 0.62); daisy(g, x + w * 0.12, 5.9, 0.05, 0.36, true); } else { daisy(g, x + w * 0.2, 4.9, 0.05, 0.85); daisy(g, x - w * 0.24, 5.4, 0.05, 0.6, true); daisy(g, x - w * 0.08, 4, 0.05, 0.42); } };
+  const north = at(0, 0, -66.45); [-84, -72.5, -61, -29.5, -17.7, -5.9, 5.9, 17.7, 29.5, 61, 72.5, 84].forEach((x, i) => bay(north, x, 10.2, i));
+  const east = at(90.65, 0, 0, -Math.PI / 2); for (let i = 0; i < 10; i++) bay(east, -56.7 + i * 12.6, 11.2, i);
+  // 通往展示館的兩個開口：補滿黑金門楣，不再露出上方天空
+  for (const x of [-45.2, 45.2]) { box(18.8, 4.1, 0.2, matte, x, 5.6, -66.75); box(18.8, 0.1, 0.3, gold, x, 3.55, -66.7); stick([x - 9.3, 3.48, -66.55], [x + 9.3, 3.48, -66.55], WARM, 0.04, 2.4); haze([V(x - 9.3, 3.5, -66.6), V(x + 9.3, 3.5, -66.6)], [V(x - 9.3, 4.8, -66.6), V(x + 9.3, 4.8, -66.6)], WARM, 0.5); }
+
+  // ================= 各區：淺色金邊地毯、燈環、重點打光 =================
+  const pale = new THREE.MeshLambertMaterial({ color: "#40362f" });
+  const stage = (cx: number, cz: number, w: number, d: number, lamp = true) => {
+    const s = slab(roundRect(cx, cz, w, d, 1.2, 0)), face = new THREE.ShapeGeometry(s, 4); face.rotateX(-Math.PI / 2); add(face, pale, 0, 0.052, 0);
+    for (const g of [-0.12, -0.55]) add(tube(roundRect(cx, cz, w, d, 1.2, 0.06, g), g === -0.12 ? 0.05 : 0.022, true, 150, 4), gold, 0, 0, 0);
+    const k = Math.max(1, Math.round(w / 11)); for (let i = 0; i < k; i++) { const x = cx - w / 2 + ((i + 0.5) * w) / k; spot(x, 0.075, cz, Math.min(d, w / k) * 1.25, "#ffcf96", 0.13, [-Math.PI / 2, 0, 0]);
+      if (!lamp) continue; const R = Math.min(2.6, d * 0.2); for (const [q, h] of [[R, 6.6], [R * 0.6, 6.35]] as const) { add(new THREE.TorusGeometry(q, 0.07, 6, 44), gold, x, h, cz, solids, [Math.PI / 2, 0, 0]); glow(new THREE.TorusGeometry(q, 0.05, 5, 44), "#ffc67c", 2.6, place(x, h - 0.06, cz).multiply(new THREE.Matrix4().makeRotationX(Math.PI / 2))); for (let j = 0; j < 3; j++) cyl(0.01, 0.01, CEILING - h, gold, x + Math.cos(j * 2.09) * q, (CEILING + h) / 2, cz + Math.sin(j * 2.09) * q, 4); } }
+  };
+  for (const [x, z, w, d, lamp] of [[-69.5, 1, 20, 18, 1], [-67.5, -45, 24, 17, 1], [-31.5, -57, 15, 10, 1], [-18, -39.8, 14, 9, 1], [12.5, -50, 19, 18, 1], [32, -34, 12, 10, 1], [59, -36, 18, 18, 1], [79, -41, 10, 14, 1], [-25.5, -4.5, 20, 15, 1], [-7, 3.5, 11, 8, 1], [13, -13, 9, 8, 1], [33, -14.5, 11, 8, 1], [66, 2, 28, 17, 1], [-22, 33.2, 34, 6, 0], [-24, 47.6, 38, 12.6, 1], [12, 34, 14, 10, 0], [36, 59, 16, 8, 0], [68.5, 32.6, 34, 6, 1]] as const) stage(x, z, w, d, lamp === 1);
+
+  // 展示牆：上緣燈帶往下洗牆；櫃台：底部燈帶
+  for (const p of places.walls) { const g = at(p.x, 0, p.z, p.ry); g.updateWorldMatrix(true, false); const T = (x: number, y: number, z: number) => V(x, y, z).applyMatrix4(g.matrixWorld), h = p.w / 2;
+    box(p.w + 0.1, 0.07, 0.34, gold, 0, 3.02, 0, g); for (const s of [-1, 1]) { box(0.07, 2.95, 0.24, gold, s * h, 1.5, 0, g); const z = s * 0.13, a = T(-h + 0.1, 2.9, z), b = T(h - 0.1, 2.9, z); stick([a.x, a.y, a.z], [b.x, b.y, b.z], WARM, 0.022, 2.2); haze([a, b], [T(-h + 0.1, 1.1, z), T(h - 0.1, 1.1, z)], WARM, 0.62); } }
+  for (const p of places.counters) { const g = at(p.x, 0, p.z, p.ry); g.updateWorldMatrix(true, false); const T = (x: number, y: number, z: number) => V(x, y, z).applyMatrix4(g.matrixWorld), h = p.w / 2;
+    for (const s of [-1, 1]) { const a = T(-h, 0.08, s * 0.49), b = T(h, 0.08, s * 0.49); stick([a.x, a.y, a.z], [b.x, b.y, b.z], WARM, 0.02, 2.2); haze([a, b], [T(-h, 0.08, s * 1.4), T(h, 0.08, s * 1.4)], WARM, 0.45); } }
+  // 柱子：上下各一圈金環燈
+  for (const x of [-45, 0, 45]) for (const z of [-43.5, 0, 43.5]) for (const y of [1.45, 6.7]) { box(0.66, 0.07, 0.66, gold, x, y, z); glow(new THREE.BoxGeometry(0.63, 0.04, 0.63), WARM, 2, place(x, y + 0.06, z)); }
+
+  // ================= 店外門面：入口與出口的發光大拱、上下燈帶 =================
+  { const f = at(0, 0, 69.1); for (const x of [-67.5, 67.5]) { arch(f, x, 0, 0, 12.4, 8.2, 3, 3); arch(f, x, 0, -0.02, 13.6, 8.7, 3.6, 1.6); }
+    for (const [y, x1, x2] of [[8.75, -91, 91], [4.35, -60, 60]] as const) { stick([x1, y, 68.35], [x2, y, 68.35], WARM, 0.05, 2.4); haze([V(x1, y, 68.3), V(x2, y, 68.3)], [V(x1, y + (y > 6 ? -1.6 : 1.4), 68.3), V(x2, y + (y > 6 ? -1.6 : 1.4), 68.3)], WARM, 0.55); }
+    for (const [x, y, R, g] of [[-52, 6.5, 1.3, 0], [-39, 6.2, 0.8, 1], [39, 6.2, 0.8, 1], [52, 6.5, 1.3, 0], [-84, 6.5, 1.2, 0], [84, 6.5, 1.2, 0]] as const) daisy(f, x, y, -0.75, R, g === 1); }
+
   for (let i = 0; i < 34; i++) { const x = -88 + r() * 40, z = 14 + r() * 50; if (Math.hypot(x + 77.5, z - 50.5) < 4.6 || (Math.abs(x + 60.6) < 2.6 && Math.abs(z - 52.4) < 4.8) || (Math.abs(x + 67.5) < 6 && z > 44)) continue; bloom(x, 0.05, z, 0.6 + r() * 0.4, solids, 0.02); }
 
   // ================= 收成少數幾個可一次畫完的零件 =================

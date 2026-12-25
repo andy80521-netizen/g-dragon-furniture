@@ -2,7 +2,7 @@
 // 只決定顏色，不碰位置與大小；其他分店用原本的顏色。
 export interface MatSpec { color: string; rough: number; kind?: string; accent?: string; repeat: number; metal: number }
 
-export const LUX = { black: "#19181b", coal: "#2a2829", cream: "#e8dcc6", white: "#f4ecdd", gold: "#d6ae6c", wall: "#151417", wood: "#241d19" } as const;
+export const LUX = { black: "#232126", coal: "#2a2829", cream: "#e8dcc6", white: "#f4ecdd", gold: "#d6ae6c", wall: "#151417", wood: "#43352a" } as const;
 
 function hsl(color: string): [number, number, number] | null {
   let r = 0, g = 0, b = 0;
@@ -28,19 +28,22 @@ export function luxSpec(s: MatSpec, size: number): MatSpec | null {
   if (!c || s.kind === "grass" || s.kind === "asphalt") return null;
   const [h, sat, l] = c, solid = (color: string, rough = s.rough, metal = s.metal): MatSpec => ({ ...s, color, rough, metal, accent: s.accent ? LUX.gold : undefined });
   // 盆栽的綠葉照舊
-  if (h > 80 && h < 165 && sat > 0.25 && l < 0.6 && size < 3 && (!s.kind || s.kind === "speckle")) return null;
+  if (h > 95 && h < 150 && sat > 0.25 && l < 0.6 && size < 3 && (!s.kind || s.kind === "speckle")) return null;
   if (s.kind === "screen") return { ...s, color: "#0b0b0e", kind: "luxscreen", accent: undefined, repeat: 1 };
   if (s.kind === "floral" || s.kind === "rug") return { ...s, color: l > 0.85 && size < 3 ? LUX.cream : LUX.black, kind: "daisy", accent: undefined };
+  if (s.kind === "cardboard") return { ...s, color: "#e3d5bb", kind: "luxcard", accent: undefined };
+  if (s.kind === "stripe" && size > 5) return { ...s, color: LUX.black, accent: LUX.gold };
   if (s.kind === "marble") return size < 3 && l > 0.5 ? { ...s, color: LUX.white, kind: "luxmarble", accent: "#b89a68", rough: 0.22 } : { ...s, color: "#121114", kind: "luxmarble", accent: "#d8c39a", rough: 0.18 };
   // 牆、柱、大面板一律黑
   if (size > 5) return h > 38 && h < 56 && sat > 0.7 ? solid(LUX.gold, 0.32, 0.8) : { ...solid(LUX.wall, 0.55), kind: undefined, accent: undefined };
   if (SOFT.has(s.kind ?? "")) {
-    if (sat < 0.3 || (h > 300 && l > 0.7)) return solid(l > 0.55 ? LUX.cream : l > 0.3 ? LUX.coal : LUX.black);
-    return solid(pick(s.color, [LUX.black, LUX.black, LUX.cream, LUX.coal]));
+    const cloth = (color: string): MatSpec => ({ ...solid(color), accent: s.accent && (color === LUX.cream ? "#cfc0a3" : "#3b373d") }); // 條紋用同色系，不搶眼
+    if (sat < 0.3 || (h > 300 && l > 0.7)) return cloth(l > 0.55 ? LUX.cream : l > 0.3 ? LUX.coal : LUX.black);
+    return cloth(pick(s.color, [LUX.black, LUX.black, LUX.cream, LUX.coal]));
   }
-  if (s.kind === "wood" || s.kind === "plank") return size < 1.2 && l < 0.55 && sat > 0.2 ? { ...solid(LUX.gold, 0.32, 0.8), kind: undefined, accent: undefined } : solid(LUX.wood, 0.42);
+  if (s.kind === "wood" || s.kind === "plank") return size < 1.2 && l < 0.55 && sat > 0.2 ? { ...solid(LUX.gold, 0.32, 0.8), kind: undefined, accent: undefined } : solid(l > 0.88 ? LUX.cream : LUX.wood, 0.42);
   if (h > 36 && h < 56 && sat > 0.55) return { ...solid(LUX.gold, 0.32, 0.8), kind: undefined, accent: undefined };
-  if (s.metal >= 0.5) return l > 0.4 ? solid(LUX.gold, 0.34, 0.8) : null;
+  if (s.metal >= 0.5) return l > 0.2 ? solid(LUX.gold, 0.34, 0.8) : null;
   if (l < 0.16) return solid(LUX.black);
   if (sat < 0.3 || l > 0.88) return solid(l > 0.7 ? (size > 1.6 ? LUX.black : LUX.white) : LUX.coal);
   return solid(pick(s.color, [LUX.black, LUX.cream, LUX.coal, "#8f7238"]));
