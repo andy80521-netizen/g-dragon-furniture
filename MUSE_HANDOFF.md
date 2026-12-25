@@ -14,7 +14,14 @@
 5. 手機：進入遊戲的時間、店內走動的流暢度、有沒有閃退；店長選單的流暢度數字請一起記錄
 
 ### 測試結果
-（待填）
+Muse 於 2026-12-25 在 Hu 這邊以正式 `@hatch/space-sdk` 建置新的隔離測試 Space（Task010 Test），鎖定 commit `462d68e2102d2549b61aee4d53d93138a5418ac2`（分支 `hu/taipei-interior`）。與任務 009 commit `5c35e0b` 比對只差 9 個檔案（`CLAUDE.md`、`MUSE_HANDOFF.md`、`WORK_STATUS.md`、`client/src/App.tsx`、`client/src/game/luxPalette.ts`、`client/src/game/luxPalette.test.ts`、`client/src/game/scene.ts`、`client/src/game/staticBatch.ts`、`client/src/game/taipeiInterior.ts`），沒有新增套件（`package.json` 未改），也沒有改伺服器程式（`server/`、`drizzle/` 未改）。執行程式 `client/`、`server/`、`drizzle/`、`tsconfig.base.json`、`bunfig.toml` 共 43 檔逐字複製並以 SHA-256 雜湊比對一致；只保留測試 Space 自己的 `space.json` 名稱/slug/icon 與正式 SDK 相依路徑，補上 commit 指定的 `three@0.180.0`、`@types/three@0.180.0`、`lucide-react@0.469.0`，沒有使用 `tools/dev` 替代版，也沒有修改遊戲程式。測試連結已直接給 Hu，不寫進本文件。
+
+1. 正式建置/測試/型別：通過。正式 SDK 建置成功；42 項規則測試 42 pass / 0 fail（20369 expect，含新增 2 項台北店配色：牆面變黑、粉紅沙發變米白、金屬變金、盆栽維持綠色，同一種顏色每次換成同一種）；client/server 型別檢查（`bun run typecheck`）exit 0。
+2. 程式包大小：client JS 6,356,268 bytes（gzip 3,599,056 bytes），CSS 59,295 bytes（gzip 10,736 bytes），server `actions.js` 207,200 bytes（gzip 41,263 bytes，與任務 009 相同，伺服器未改）。正式 SDK 產出仍為單一 client JS，未見模型獨立 chunk。
+3. 開始畫面/手機寬度/console：audit 通過；桌面與手機 390px 開始畫面皆正常，手機水平溢出 0，console error 為空。audit 封鎖 Google Fonts 外部請求屬檢查環境限制，不列為程式錯誤。探針點選「玩法說明」可正常開啟與顯示。開始畫面兩存檔格皆顯示尚無存檔；交付時為全新空資料庫（`game_save` 與 `save_backups` 皆 0 列），只用合成測試資料，未連 Sunny Space 或真實存檔。依原程式身分對應，Hu 以本測試 Space owner 開啟時，預期使用標示 Sunny 的空測試格。
+4. 遊戲內畫面：未在 audit 完成驗證。台北店入口、101 圓台、落地窗、各賣場區、餐廳、倉庫、門面顯示，走出店外再走進來的燈光慢慢切換，切到其他分店再切回台北時其他分店維持原本明亮外觀，按住跑步/背包/隱藏介面再按一次恢復等按鈕，以及手機進入遊戲時間、店內走動流暢度、閃退與店長選單流暢度數字，皆待 Hu 手機實機檢查（見上方「請確認」2～5）。
+
+全程未動 Sunny/Hu 真實存檔、未執行 `seedHuTestSave`／`restoreReportedProgress`／`resetGame`、未合併分支、未覆蓋正式版、未上線、未傳訊息給 Sunny。是否合併與上線由 Hu 手機測試後決定。
 
 ## 上線任務：用任務 009 覆蓋正式版
 
