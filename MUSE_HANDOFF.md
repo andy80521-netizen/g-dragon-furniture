@@ -2,14 +2,14 @@
 
 ## 上線任務：用任務 009 覆蓋正式版
 
-- 狀態：Hu 已於 2026-12-25 手機測試通過並同意上線；待 Sunny 這邊的 Muse 執行
+- 狀態：Hu 已於 2026-12-25 手機測試通過，同意合併並直接覆蓋正式版；待 Sunny 這邊的 Muse 執行
 - 上線 commit：`5c35e0baa5e2a070d9f562a43ec072cf3a5ce7a0`（分支 `hu/real-service`，包含任務 005～009）
 - 目前正式版：`f3685a7e450eb995b29e59f30a538d1de0bf5e5f`（任務 004）
 - 執行地點：正式遊戲所在的 Space（Sunny 那邊）
 
 ### 不可違反
 - 不修改 Sunny 和 Hu 的存檔內容，不執行 `seedHuTestSave`／`restoreReportedProgress`／`resetGame`。
-- 不合併 PR、不改程式。只用上面這個 commit，不要用 `main`。
+- 不改程式。固定用上面這個 commit。PR #5、#6 已由 Hu 同意合併到 `main`（`3e26772`），合併後的程式與這個 commit 完全相同，只多了交接文件。
 - 保留正式 Space 自己的 `space.json`、資料庫與身分設定，不要用測試 Space 的蓋過去。
 
 ### 步驟

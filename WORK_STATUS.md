@@ -6,13 +6,11 @@
 
 ## 最新版
 
-- 分支：`main`（任務 005＋006＋007 已由 PR #4 合併；新修改請從 `main` 開新分支）
-- 正式版：任務 004，commit `f3685a7e450eb995b29e59f30a538d1de0bf5e5f`（Hu 告知已上線）。`main` 比正式版新，任務 005～007 尚未上線
-- 舊分支 `claude/gameplay-overhaul` 不再使用
-- 待 Muse 驗證、待 Hu 決定合併：`hu/staff-uniform`（任務 008 店員模型、走路與工作動作、賣場零件合併，https://github.com/andy80521-netizen/g-dragon-furniture/pull/5）。會改到 `scene.ts` 的店員、客人被服務的段落與畫質調整，請先不要改這幾處。新增會動或會換圖的賣場物件時，要加進 `scene.ts` 結尾 `batchStatic` 的「會動」清單，否則會被合併而不動
-
-- **上線中**：Hu 已同意用 commit `5c35e0baa5e2a070d9f562a43ec072cf3a5ce7a0` 覆蓋正式版，步驟見 `MUSE_HANDOFF.md` 最上方。執行結果寫回之前，請先不要改程式。
-- 待 Hu 決定合併：`hu/real-service`（任務 009 客人由店員實際處理、其他分店同一套標準，PR #6，接在任務 008 之後，目前最新的程式在這裡）。會改到 `scene.ts` 客人與店員流程、`gameplay.ts` 結帳與接待能力、`App.tsx` 瓶頸提示與輪休規則
+- 分支：`main`（任務 005～009 已全部合併，PR #5、#6 於 2026-12-25 由 Hu 同意合併；新修改請從 `main` 開新分支）
+- **上線中**：Hu 已同意用 commit `5c35e0baa5e2a070d9f562a43ec072cf3a5ce7a0` 覆蓋正式版（程式與 `main` 相同），步驟見 `MUSE_HANDOFF.md` 最上方。執行結果寫回之前，請先不要改程式
+- 正式版：上線完成前仍是任務 004，commit `f3685a7e450eb995b29e59f30a538d1de0bf5e5f`
+- 舊分支 `claude/gameplay-overhaul`、`hu/staff-uniform`、`hu/real-service` 不再使用
+- 新增會動或會換圖的賣場物件時，要加進 `scene.ts` 結尾 `batchStatic` 的「會動」清單，否則會被合併而不動
 
 ## 登記範例
 
