@@ -2,7 +2,7 @@
 
 ## 任務 009：客人由店員實際處理才會成交
 
-- 狀態：待 Muse 建置測試版，再由 Hu 手機測試
+- 狀態：Muse 已建置新的測試版（正式 SDK、40 項測試通過），待 Hu 手機測試
 - 日期：2026-12-25
 - 分支：`hu/real-service`（接在任務 008 之後，已含 `5a45ebf` 的全部內容）
 - Commit：`5c35e0baa5e2a070d9f562a43ec072cf3a5ce7a0`
@@ -31,7 +31,14 @@
 4. 人多時的流暢度，以及任務 008 第二批列的項目（走路、工作動作、陳列有沒有缺件）。
 
 ### 驗證結果
-（待填）
+Muse 於 2026-12-25 在 Hu 這邊以正式 `@hatch/space-sdk` 建置同一個隔離測試 Space，鎖定 commit `5c35e0baa5e2a070d9f562a43ec072cf3a5ce7a0`。建置前已核對：commit 完全相同，`5a45ebf94d632564f5075d6070f7bc7415dc04dd` 為其祖先，兩者只差 8 個檔案（`CLAUDE.md`、`client/src/App.tsx`、`client/src/game/data.ts`、`client/src/game/gameplay.test.ts`、`client/src/game/gameplay.ts`、`client/src/game/scene.ts`、`client/src/game/staffMotion.ts`、`client/src/game/staffWork.ts`），沒有新增套件（`package.json` 未改），也沒有改伺服器程式（`server/`、`drizzle/` 未改）。執行程式 `client/`、`server/`、`drizzle/`、`tsconfig.base.json`、`bunfig.toml` 共 40 檔逐字複製並以 SHA-256 雜湊比對一致（與測試 Space 前一版只差 7 個 client 執行檔）；只保留測試 Space 自己的 `space.json` 名稱/slug/icon 與正式 SDK 相依路徑，沒有使用 `tools/dev` 替代版，也沒有修改遊戲程式。測試連結已直接給 Hu，不寫進本文件。
+
+1. 正式建置/測試/型別：通過。正式 SDK 建置成功；40 項規則測試 40 pass / 0 fail（20364 expect，含新增四項：沒有店員就不能往下走、其他分店同一套標準、每班職位分配、改任總人數不變且排到剛好後不再變動）；client/server 型別檢查皆 exit 0。
+2. 程式包大小：client JS 6,300,027 bytes（gzip 3,576,503 bytes），CSS 58,278 bytes（gzip 10,444 bytes），server `actions.js` 207,200 bytes（與上一批相同，伺服器未改）。正式 SDK 產出仍為單一 client JS，未見男女模型獨立 chunk。
+3. 開始畫面/手機寬度/console：audit 通過；桌面與手機 390px 開始畫面皆正常，手機水平溢出 0，console error 為空。audit 封鎖 Google Fonts 外部請求屬檢查環境限制，不列為程式錯誤。開始畫面顯示本測試 Space 既有合成測試存檔（標示 Sunny 的格子第 2 天、資金 A$247,308、Lv.3、1 間分店、85 人；Hu 格尚無存檔），未連 Sunny Space 或真實存檔。
+4. 遊戲內畫面：未在 audit 完成驗證。探針點選進入遊戲後，軟體 WebGL 環境主執行緒逾時（30 秒），無法截圖確認客人停下來等銷售員與頭上秒數、等太久離開、加銷售/收銀後等待變化、一鍵編排改任/招募/淨利與執行後收入、人多流暢度，以及任務 008 第二批項目；重載後開始畫面與 console 仍正常。這些項目待 Hu 手機實機檢查（見上方「請 Hu 用手機看」）。
+
+全程未動 Sunny/Hu 真實存檔、未執行 `seedHuTestSave`／`restoreReportedProgress`／`resetGame`、未合併 PR #6／#5、未覆蓋正式版、未上線、未傳訊息給 Sunny。是否合併與上線由 Hu 手機測試後決定。
 
 ## 任務 008（第二批）：店員走路、工作動作、休息通知、流暢度
 
