@@ -1292,6 +1292,14 @@ export function App() {
   const [unknownGuestMode, setUnknownGuestMode] = useState(false);
   const unknownGuestRef = useRef(false);
   const [sceneError, setSceneError] = useState("");
+  // 換店載入圖片時的過場；最少顯示半秒避免閃一下，最多 8 秒一定收起
+  const [loadingCity, setLoadingCity] = useState("");
+  const [travelCity, setTravelCity] = useState("");
+  useEffect(() => {
+    if (loadingCity) setTravelCity(loadingCity);
+    const timer = window.setTimeout(() => setTravelCity(""), loadingCity ? 8000 : 500);
+    return () => window.clearTimeout(timer);
+  }, [loadingCity]);
   const [confirmManualSave, setConfirmManualSave] = useState(false);
   const pendingSwitchRef = useRef(false);
   const [expandedBranch, setExpandedBranch] = useState<string | null>(null);
@@ -2179,6 +2187,7 @@ export function App() {
         if (cart) gameAudio.sfx("cartRoll");
       },
       onCustomerNear: (near) => setCustomerNear(near),
+      onBranchLoading: (city) => setLoadingCity(city),
       onContextLost: () => setSceneError("3D 畫面暫時中斷（GPU 或記憶體壓力），存檔沒有受影響。請稍等自動恢復，或重新載入遊戲。"),
       onContextRestored: () => setSceneError(""),
       onSceneError: () => setSceneError("3D 場景連續發生錯誤，已暫停畫面避免閃退；存檔沒有受影響，請重新載入遊戲。"),
@@ -6209,6 +6218,12 @@ export function App() {
       <div className="absolute inset-0">
         <canvas ref={canvasRef} className="block h-full w-full touch-none" aria-label="G-Dragon FURNITURE 3D 商場（第一人稱視角，拖動畫面轉頭）" />
       </div>
+      {started && travelCity && (
+        <div className="absolute inset-0 z-[55] flex flex-col items-center justify-center gap-4 bg-[#100f12] text-[#f4e3bf]" role="status">
+          <div className="h-12 w-12 animate-spin rounded-full border-4 border-[#c9a05a]/30 border-t-[#d9b26a]" aria-hidden="true" />
+          <p className="text-lg font-black">前往{travelCity}店</p>
+        </div>
+      )}
       {sceneError && (
         <div className="absolute inset-0 z-[60] flex items-center justify-center bg-black/55 px-4" role="alert">
           <div className="w-full max-w-md rounded-3xl bg-white p-5 text-center shadow-2xl">

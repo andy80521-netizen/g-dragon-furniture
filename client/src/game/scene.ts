@@ -10,9 +10,10 @@ import { makeStaffHat } from "./staffHats";
 import { DESK_SHARE, HELP_SHARE } from "./gameplay";
 import { planRest, planWork, type Guest, type WorkStep } from "./staffWork";
 import { LUX, luxSpec, type MatSpec } from "./luxPalette";
+import { lazyCanvasTexture } from "./lazyTexture";
 import { applyLook, batchStatic, staticSolidMaterial } from "./staticBatch";
 import { buildTaipeiInterior, paintDaisy, paintDaisyCloth, paintLuxBox, paintMarble, type LuxPlaces } from "./taipeiInterior";
-import { loadStaffModels, makeUniformPerson, pumpStaffModels, STAFF_HAIR_FEMALE, STAFF_HAIR_MALE, type StaffLook, type UniformPerson } from "./uniform";
+import { loadStaffModels, restoreStaffTextures, makeUniformPerson, pumpStaffModels, STAFF_HAIR_FEMALE, STAFF_HAIR_MALE, type StaffLook, type UniformPerson } from "./uniform";
 import { staffAppearance, type StaffAppearance } from "./gameplay";
 import { INTERACTABLES, MAP_SCALE, ZONES, zoneAt, type WeatherKind, type ZoneId } from "./data";
 
@@ -36,6 +37,8 @@ export interface SceneCallbacks {
   onSpeechBubble?: (kind: "customer" | "staff", line: string) => void;
   // 玩家走動腳步（outdoor=停車場柏油、cart=推著購物車）
   onFootstep?: (outdoor: boolean, cart: boolean) => void;
+  /** 換店載入圖片時傳城市名，載完傳空字串 */
+  onBranchLoading?: (city: string) => void;
   onContextLost?: () => void;
   onContextRestored?: () => void;
   onSceneError?: (message: string) => void;
@@ -252,14 +255,11 @@ function makeTexture(kind: TexKind, base: string, accent = "#ffffff"): THREE.Can
   const key = `${kind}|${base}|${accent}`;
   const hit = texCache.get(key);
   if (hit) return hit;
+  const paint = () => {
   const S = 256;
   const c = document.createElement("canvas"); c.width = S; c.height = S;
   const ctx = canvasContext(c);
-  if (!ctx) {
-    const fallback = solidTexture(base) as THREE.CanvasTexture;
-    if (texCache.size < 500) texCache.set(key, markShared(fallback));
-    return fallback;
-  }
+  if (!ctx) return c;
   const rnd = seededRand(key);
   ctx.fillStyle = base; ctx.fillRect(0, 0, S, S);
   const speckles = (count: number, alpha: number, maxR = 2.2) => {
@@ -472,7 +472,9 @@ function makeTexture(kind: TexKind, base: string, accent = "#ffffff"): THREE.Can
     ctx.fillStyle = "#b91c1c";
     ctx.beginPath(); ctx.moveTo(104, 190); ctx.lineTo(133, 164); ctx.lineTo(162, 190); ctx.closePath(); ctx.fill();
   }
-  const tex = new THREE.CanvasTexture(c);
+  return c;
+  };
+  const tex = lazyCanvasTexture(paint);
   tex.wrapS = THREE.RepeatWrapping; tex.wrapT = THREE.RepeatWrapping;
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.anisotropy = 4;
@@ -486,7 +488,8 @@ function mat(color: string, rough = 0.85, kind?: TexKind, accent?: string, repea
   let m = matCache.get(key);
   if (!m) {
     if (kind) {
-      const tex = markShared(makeTexture(kind, color, accent).clone());
+      const tex = makeTexture(kind, color, accent).clone();
+      if (matCache.size < 1200) markShared(tex); // 沒進快取的跟著客人一起釋放，不會越積越多
       tex.needsUpdate = true;
       tex.repeat.set(repeat, repeat);
       m = new THREE.MeshStandardMaterial({ map: tex, roughness: rough, metalness: metal });
@@ -982,9 +985,10 @@ function setPersonRole(p: Person, role: string | null) {
 
 // ---------- Signage textures ----------
 function textTexture(lines: string[], bg: string, fg: string, w = 1024, h = 256, weight = 900): THREE.CanvasTexture {
+  const paint = () => {
   const c = document.createElement("canvas"); c.width = w; c.height = h;
   const ctx = canvasContext(c);
-  if (!ctx) return solidTexture(bg) as THREE.CanvasTexture;
+  if (!ctx) return c;
   if (bg !== "transparent") { ctx.fillStyle = bg; ctx.fillRect(0, 0, w, h); }
   ctx.fillStyle = fg; ctx.textAlign = "center"; ctx.textBaseline = "middle";
   const main = lines[0] ?? "";
@@ -1007,7 +1011,9 @@ function textTexture(lines: string[], bg: string, fg: string, w = 1024, h = 256,
     ctx.globalAlpha = 0.92;
     ctx.fillText(lines[1], w / 2, h * 0.74);
   }
-  const tex = new THREE.CanvasTexture(c);
+  return c;
+  };
+  const tex = lazyCanvasTexture(paint);
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.anisotropy = 4;
   tex.userData = { lines, bg, w, h, weight };
@@ -1041,7 +1047,7 @@ export function createScene(canvas: HTMLCanvasElement, cb: SceneCallbacks): Scen
   scene.background = new THREE.Color("#a8d4f2");
   scene.fog = new THREE.Fog("#cfe6f7", 340, 980);
   const pmrem = new THREE.PMREMGenerator(renderer);
-  const environmentTexture = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+  let environmentTexture = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
   scene.environment = environmentTexture;
   scene.environmentIntensity = 0.35;
 
@@ -1491,9 +1497,11 @@ export function createScene(canvas: HTMLCanvasElement, cb: SceneCallbacks): Scen
   let luxFloorTexture: THREE.Texture | null = null;
   const luxFloor = (w: number, d: number) => {
     if (!luxFloorTexture) {
-      const c = document.createElement("canvas"); c.width = c.height = 1024;
-      const ctx = canvasContext(c); if (ctx) paintMarble(ctx, 1024, "#121114", "#d8c39a");
-      luxFloorTexture = new THREE.CanvasTexture(c); luxFloorTexture.colorSpace = THREE.SRGBColorSpace;
+      luxFloorTexture = lazyCanvasTexture(() => {
+        const c = document.createElement("canvas"); c.width = c.height = 1024;
+        const ctx = canvasContext(c); if (ctx) paintMarble(ctx, 1024, "#121114", "#d8c39a");
+        return c;
+      }); luxFloorTexture.colorSpace = THREE.SRGBColorSpace;
     }
     const map = luxFloorTexture.clone(); map.wrapS = map.wrapT = THREE.RepeatWrapping; map.anisotropy = 8; map.repeat.set(w / 9, d / 9);
     return new THREE.MeshLambertMaterial({ map, color: new THREE.Color(2.7, 2.6, 2.7) }); // 光澤由倒影負責，不另外算反光
@@ -6056,6 +6064,7 @@ export function createScene(canvas: HTMLCanvasElement, cb: SceneCallbacks): Scen
     if (c.tryId) tryOccupied.delete(c.tryId);
     hostOf.delete(c);
     setDetailed(c, false);
+    perfSample.delete(c.person.group.id);
     removeAndDispose(c.person.group);
     customers.splice(i, 1);
   }
@@ -6479,6 +6488,11 @@ export function createScene(canvas: HTMLCanvasElement, cb: SceneCallbacks): Scen
     last = performance.now();
     resize();
     renderer.shadowMap.needsUpdate = true;
+    const generator = new THREE.PMREMGenerator(renderer);
+    environmentTexture = generator.fromScene(new RoomEnvironment(), 0.04).texture; generator.dispose();
+    taipeiInterior.rebuildEnvironment(); applyEnvironment();
+    void restoreStaffTextures();
+    startWarmUp(); // 圖片要全部重傳，一樣分批
     cb.onContextRestored?.();
   };
   canvas.addEventListener("webglcontextlost", onContextLost);
@@ -7017,13 +7031,10 @@ export function createScene(canvas: HTMLCanvasElement, cb: SceneCallbacks): Scen
     const hit = bubbleTexCache.get(key);
     if (hit) return hit;
     const w = 512, h = 168;
+    const paint = () => {
     const c = document.createElement("canvas"); c.width = w; c.height = h;
     const ctx = canvasContext(c);
-    if (!ctx) {
-      const fallback = solidTexture(kind === "staff" ? "#fff8d6" : "#ffffff") as THREE.CanvasTexture;
-      if (bubbleTexCache.size < 300) bubbleTexCache.set(key, markShared(fallback));
-      return fallback;
-    }
+    if (!ctx) return c;
     const accent = kind === "staff" ? "#17171c" : kind === "wait" ? "#b91c1c" : "#d97706";
     ctx.fillStyle = kind === "wait" ? "rgba(255,226,120,0.97)" : kind === "staff" ? "rgba(255,248,214,0.96)" : "rgba(255,255,255,0.96)";
     ctx.strokeStyle = accent; ctx.lineWidth = 6;
@@ -7042,7 +7053,9 @@ export function createScene(canvas: HTMLCanvasElement, cb: SceneCallbacks): Scen
     const tw = ctx.measureText(text).width;
     if (tw > bw - 44) { size *= (bw - 44) / tw; ctx.font = `800 ${size}px "Noto Sans TC", sans-serif`; }
     ctx.fillText(text, w / 2, 8 + bh / 2 + 2);
-    const tex = new THREE.CanvasTexture(c);
+    return c;
+    };
+    const tex = lazyCanvasTexture(paint);
     tex.colorSpace = THREE.SRGBColorSpace;
     if (bubbleTexCache.size < 300) bubbleTexCache.set(key, markShared(tex));
     return tex;
@@ -7168,6 +7181,10 @@ export function createScene(canvas: HTMLCanvasElement, cb: SceneCallbacks): Scen
     frameCount += 1;
     if (contextLost || sceneFailed) { last = now; return; }
     if (document.hidden) { last = now; return; }
+    if (warmList) { // 圖片分批上傳中：先維持上一格畫面
+      try { if (warmUp()) { last = now; return; } } catch { warmList = null; }
+      if (loadingCity) { loadingCity = ""; cb.onBranchLoading?.(""); }
+    }
     // Paused (start screen, any panel/workstation overlay, manual pause):
     // render the backdrop only every 15th frame. Rendering the full mall
     // behind an open panel saturated the main thread on phones — tapping
@@ -7717,6 +7734,40 @@ export function createScene(canvas: HTMLCanvasElement, cb: SceneCallbacks): Scen
       ...factoryBoxes, ...factoryCampusBoxes, ...driveCars]), changing);
   }
   batchStatic(taipeiInterior.solids, new Set(), new Set(), changing);
+  // 換店時的圖片：先把原本那套退出顯示卡，再把鏡頭看得到的每格最多送 12 張。
+  // 以前是一格內送完整套，又沒先清掉舊的，手機會在那一刻被系統關掉。
+  let warmList: THREE.Texture[] | "collect" | null = null, loadingCity = "";
+  function startWarmUp() { warmList = "collect"; }
+  function warmUp(): boolean {
+    if (warmList === "collect") {
+      updateLuxMix();
+      camera.position.set(playerPos.x, 1.62, playerPos.y);
+      camera.lookAt(playerPos.x + Math.sin(lookYaw) * Math.cos(lookPitch), 1.62 + Math.sin(lookPitch), playerPos.y + Math.cos(lookYaw) * Math.cos(lookPitch));
+      camera.updateMatrixWorld(); scene.updateMatrixWorld();
+      const view = new THREE.Frustum().setFromProjectionMatrix(new THREE.Matrix4().multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse)), found = new Set<THREE.Texture>();
+      const visit = (o: THREE.Object3D) => {
+        if (!o.visible) return;
+        const mesh = o as THREE.Mesh, map = (mesh.material as THREE.MeshStandardMaterial | undefined)?.map;
+        if (mesh.isMesh && map && view.intersectsObject(mesh)) found.add(map);
+        for (const c of o.children) visit(c);
+      };
+      visit(scene); warmList = [...found];
+      return true; // 這一格只釋放，不上傳
+    }
+    for (const t of warmList!.splice(0, 12)) renderer.initTexture(t);
+    if (warmList!.length) return true;
+    warmList = null;
+    return false;
+  }
+  function releaseStoreTextures() {
+    const release = (m: unknown) => (m as THREE.MeshStandardMaterial | undefined)?.map?.dispose();
+    world.traverse((o) => {
+      const mesh = o as THREE.Mesh;
+      if (!mesh.isMesh || (o as THREE.SkinnedMesh).isSkinnedMesh) return;
+      for (const m of [mesh.material, mesh.userData.base, mesh.userData.lux]) if (Array.isArray(m)) m.forEach(release); else release(m);
+    });
+    if (!isTaipeiBranch) taipeiInterior.releaseTextures();
+  }
   function showTaipeiLook() {
     applyLook(world, isTaipeiBranch);
     // 入口的大動線牌在台北店縮小並掛高，不擋住主景
@@ -7728,6 +7779,8 @@ export function createScene(canvas: HTMLCanvasElement, cb: SceneCallbacks): Scen
   showTaipeiLook();
   const batchThemed = () => { for (const g of [landmarkGroup, interiorThemeGroup]) batchStatic(g, new Set(), new Set(), changing); };
   batchThemed();
+  startWarmUp(); // 剛進遊戲也分批載入
+  loadingCity = "台北"; cb.onBranchLoading?.(loadingCity);
   camera.position.set(PLAYER_START.x, 1.62, PLAYER_START.z);
   raf = requestAnimationFrame(frame);
 
@@ -7978,7 +8031,10 @@ export function createScene(canvas: HTMLCanvasElement, cb: SceneCallbacks): Scen
       // 展示館＋工廠獨立棟只在台北創始店
       const wasTaipeiBranch = isTaipeiBranch;
       isTaipeiBranch = theme.branchId === "taipei";
-      if (wasTaipeiBranch !== isTaipeiBranch) showTaipeiLook();
+      if (wasTaipeiBranch !== isTaipeiBranch) {
+        showTaipeiLook(); releaseStoreTextures(); startWarmUp();
+        loadingCity = theme.city; cb.onBranchLoading?.(theme.city);
+      }
       if (annexGroup) annexGroup.visible = isTaipeiBranch;
       if (corridorGroup) corridorGroup.visible = isTaipeiBranch;
       if (eastCorridorGroup) eastCorridorGroup.visible = false;

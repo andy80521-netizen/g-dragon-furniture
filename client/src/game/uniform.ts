@@ -50,6 +50,11 @@ function bytesOf(base64: string): Uint8Array {
   for (let i = 0; i < s.length; i += 1) out[i] = s.charCodeAt(i);
   return out;
 }
+// 上傳後就釋放解壓縮的圖（2048 圖每張 16MB）；顯示卡重置時從模型檔重新解開
+const released: { texture: THREE.Texture; decode: () => Promise<ImageBitmap> }[] = [];
+export async function restoreStaffTextures(): Promise<void> {
+  await Promise.all(released.map(async ({ texture, decode }) => { texture.image = await decode(); texture.needsUpdate = true; }));
+}
 async function textureOf(base64: string, srgb: boolean): Promise<THREE.Texture> {
   const setup = (t: THREE.Texture) => {
     t.flipY = false; t.anisotropy = 4; t.colorSpace = srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace; t.needsUpdate = true;
@@ -57,7 +62,11 @@ async function textureOf(base64: string, srgb: boolean): Promise<THREE.Texture> 
   };
   try {
     const blob = new Blob([bytesOf(base64) as BlobPart], { type: "image/webp" });
-    return setup(new THREE.Texture(await createImageBitmap(blob, { premultiplyAlpha: "none", colorSpaceConversion: "none" })));
+    const decode = () => createImageBitmap(blob, { premultiplyAlpha: "none", colorSpaceConversion: "none" });
+    const texture = setup(new THREE.Texture(await decode()));
+    texture.onUpdate = () => { (texture.image as ImageBitmap | null)?.close(); texture.source.data = null; };
+    released.push({ texture, decode });
+    return texture;
   } catch {
     // 不支援 createImageBitmap 選項的瀏覽器改用一般圖片
     return new Promise((resolve, reject) => {

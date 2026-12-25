@@ -2,6 +2,7 @@
 // 只加裝飾，不移動原本的家具與服務位置。發光的零件合成一個，地板倒影用同一份零件鏡射，手機負擔小。
 import * as THREE from "three";
 import { RoundedBoxGeometry } from "three/addons/geometries/RoundedBoxGeometry.js";
+import { lazyCanvasTexture } from "./lazyTexture";
 import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
 
 export interface LuxCollider { x1: number; x2: number; z1: number; z2: number }
@@ -14,6 +15,10 @@ export interface TaipeiInterior {
   environment: THREE.Texture;
   setTime: (night: number, power: boolean) => void;
   setReflections: (on: boolean) => void;
+  /** 離開台北店時把專用貼圖退出顯示卡，回來會自動重新上傳 */
+  releaseTextures: () => void;
+  /** 顯示卡重置後重建金屬反光用的環境圖 */
+  rebuildEnvironment: () => THREE.Texture;
 }
 
 const CEILING = 7.6, FLOOR = 0.03;
@@ -22,9 +27,11 @@ const NEON = { cyan: "#19d3ff", pink: "#ff2f8e", purple: "#9a4bff" };
 type V3 = [number, number, number];
 
 function canvasTexture(w: number, h: number, draw: (c: CanvasRenderingContext2D) => void, srgb = true): THREE.CanvasTexture {
-  const canvas = document.createElement("canvas"); canvas.width = w; canvas.height = h;
-  const c = canvas.getContext("2d"); if (c) draw(c);
-  const t = new THREE.CanvasTexture(canvas);
+  const t = lazyCanvasTexture(() => {
+    const canvas = document.createElement("canvas"); canvas.width = w; canvas.height = h;
+    const c = canvas.getContext("2d"); if (c) draw(c);
+    return canvas;
+  });
   if (srgb) t.colorSpace = THREE.SRGBColorSpace;
   t.anisotropy = 4;
   return t;
@@ -548,13 +555,20 @@ export function buildTaipeiInterior(renderer: THREE.WebGLRenderer, places: LuxPl
   const room = new THREE.Scene(); room.background = new THREE.Color("#0c0a0b");
   const strip = (w: number, h: number, hex: string, power: number, x: number, y: number, z: number) => { const m = new THREE.Mesh(new THREE.PlaneGeometry(w, h), new THREE.MeshBasicMaterial({ color: new THREE.Color(hex).multiplyScalar(power), side: THREE.DoubleSide })); m.position.set(x, y, z); m.lookAt(0, 0, 0); room.add(m); };
   strip(9, 1, "#ffc98a", 9, 0, 6, -3); strip(9, 1, "#ffc98a", 9, 0, 6, 4); strip(1, 7, "#ffb765", 7, 7, 1, 0); strip(7, 4, "#5a6cc0", 0.8, -7, 1, 0); strip(6, 0.6, "#ffe0b0", 6, 0, 2.5, 7); strip(14, 14, "#2a2019", 1, 0, -6, 0);
-  const pmrem = new THREE.PMREMGenerator(renderer), environment = pmrem.fromScene(room, 0.03).texture; pmrem.dispose();
+  const bake = () => { const pmrem = new THREE.PMREMGenerator(renderer), texture = pmrem.fromScene(room, 0.03).texture; pmrem.dispose(); return texture; };
 
-  return { solids, glows, colliders, environment,
+  return { solids, glows, colliders, environment: bake(),
     setTime(night, power) {
       uniforms.night.value = night; uniforms.power.value = power ? 1 : 0; const k = power ? 1 : 0.04;
       lightMat.color.setScalar(k); ceilingMat.color.setScalar(power ? 1 : 0.12); beige.color.set("#594537").multiplyScalar(power ? 1 : 0.15); for (const m of hazes) m.color.setScalar(power ? 1 : 0);
     },
     setReflections(on) { for (const m of mirrors) m.visible = on; },
+    releaseTextures() {
+      day.dispose(); dusk.dispose();
+      for (const root of [solids, glows]) root.traverse((o) => {
+        const m = (o as THREE.Mesh).material as THREE.MeshStandardMaterial | undefined; m?.map?.dispose(); m?.emissiveMap?.dispose();
+      });
+    },
+    rebuildEnvironment() { this.environment = bake(); return this.environment; },
   };
 }
