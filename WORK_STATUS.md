@@ -2,11 +2,7 @@
 
 開工前先讀這裡。規則見 `CLAUDE.md`。
 
-- 狀態：修改中
-- 修改者：Hu 的 Claude
-- 分支：`hu/real-service`（PR #6）
-- 工作內容：其他分店收入改依銷售與收銀人數計算，人事編排建議與預估同步（`gameplay.ts`、`data.ts` 編排、`App.tsx` 分店收入與編排；不碰存檔欄位）
-- 開始時間：2026-12-25 11:57（雪梨）
+- 狀態：空閒
 
 ## 最新版
 
@@ -15,7 +11,7 @@
 - 舊分支 `claude/gameplay-overhaul` 不再使用
 - 待 Muse 驗證、待 Hu 決定合併：`hu/staff-uniform`（任務 008 店員模型、走路與工作動作、賣場零件合併，https://github.com/andy80521-netizen/g-dragon-furniture/pull/5）。會改到 `scene.ts` 的店員、客人被服務的段落與畫質調整，請先不要改這幾處。新增會動或會換圖的賣場物件時，要加進 `scene.ts` 結尾 `batchStatic` 的「會動」清單，否則會被合併而不動
 
-- 待 Hu 決定：`hu/real-service`（任務 009 客人由店員實際處理，接在任務 008 之後）。會改到 `scene.ts` 客人與店員流程、`gameplay.ts` 結帳與接待能力、`App.tsx` 瓶頸提示與輪休規則
+- 待 Hu 手機測試、待 Hu 決定合併：`hu/real-service`（任務 009 客人由店員實際處理、其他分店同一套標準，PR #6，接在任務 008 之後，目前最新的程式在這裡）。會改到 `scene.ts` 客人與店員流程、`gameplay.ts` 結帳與接待能力、`App.tsx` 瓶頸提示與輪休規則
 
 ## 登記範例
 
