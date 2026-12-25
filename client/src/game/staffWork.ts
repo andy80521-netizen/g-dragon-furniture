@@ -1,10 +1,10 @@
 // 每個職位在店裡實際做什麼：去哪裡、面向哪裡、做哪個動作、做多久。
-// 只決定畫面上的行為；收入、結帳速度、人數與存檔都不看這裡。
+// 銷售、收銀、客服與餐廳服務員做完工作，客人才能往下走（見 scene.ts），所以這裡的時間會影響收入；存檔不看這裡。
 import type { ActId } from "./staffMotion";
 
 export interface Point { x: number; z: number }
-/** 正在逛、試用或排隊的客人；ref 用來確認同一位客人還在不在 */
-export interface Guest extends Point { ref: object; kind: "browse" | "coming" | "queue"; left: number /* 還會待幾秒 */ }
+/** help＝需要銷售員介紹、browse＝自己逛、queue＝排隊結帳、desk＝在客服櫃台等；ref 用來確認是不是同一位客人 */
+export interface Guest extends Point { ref: object; kind: "help" | "browse" | "queue" | "desk"; waited: number }
 export interface WorkStep {
   act: ActId; seconds: number;
   at?: Point; look?: Point;      // 站哪裡、看哪裡；省略＝留在原地接著做
@@ -18,6 +18,7 @@ export interface WorkContext {
   guests: Guest[];               // 沒有其他店員在服務的客人
   displays: { look: Point; at: Point }[]; // 沒有客人在用的展示品
   lane: (i: number) => { at: Point; look: Point; open: boolean; waiting: boolean };
+  counterWaiting: boolean;       // 有客人在餐廳櫃台等點餐
   diners: Point[];               // 正在用餐的客人
   hqDepartment: number;
 }
@@ -89,18 +90,16 @@ const PATROL: Point[][] = [
   [p(22, 43), p(3, 45), p(24, 24.6)],
 ];
 
-/** 服務一位客人的完整過程 */
+/** 招呼並介紹商品；做完整串，客人才會決定買不買 */
 function serve(g: Guest, acts: ActId[], turn: number): WorkStep[] {
-  const middle = [pick(acts, turn), pick(acts, turn + 1)];
-  return [{ act: "bow", seconds: 1.9, guest: g }, ...middle.map((id) => ({ act: id, seconds: 3.6, guest: g }))];
+  return [{ act: "bow", seconds: 1.2, guest: g }, { act: pick(acts, turn), seconds: 2.2, guest: g }, { act: pick(acts, turn + 1), seconds: 2, guest: g }];
 }
 const closest = (c: WorkContext, kinds: Guest["kind"][], reach: number) =>
-  c.guests.filter((g) => kinds.includes(g.kind) && near(g, c.here) < reach && near(g, c.here) / 2 + 2 < g.left).sort((a, b) => near(a, c.here) - near(b, c.here))[0];
-
+  c.guests.filter((g) => kinds.includes(g.kind) && near(g, c.here) < reach).sort((a, b) => near(a, c.here) - near(b, c.here))[0];
+/** 下一位要接待的客人：近的優先，等越久越往前排 */
+const nextHelp = (c: WorkContext) => c.guests.filter((g) => g.kind === "help")
+  .sort((a, b) => near(a, c.here) / 2.9 - a.waited * 0.5 - (near(b, c.here) / 2.9 - b.waited * 0.5))[0];
 const nearestDisplay = (c: WorkContext, skip: number) => c.displays.slice().sort((a, b) => near(a.at, c.here) - near(b.at, c.here))[Math.min(skip, c.displays.length - 1)];
-
-/** 銷售員手邊沒有客人時，來得及服務的客人 */
-export const reachableGuest = (guests: Guest[], here: Point): boolean => guests.some((g) => g.kind !== "queue" && near(g, here) < 45 && near(g, here) / 2 + 2 < g.left);
 
 /** 接下來要做的一串工作 */
 export function planWork(role: string, c: WorkContext): WorkStep[] {
@@ -122,7 +121,7 @@ export function planWork(role: string, c: WorkContext): WorkStep[] {
   switch (role) {
     case "sales": {
       // 先找附近的客人；沒有客人就整理離自己最近的展示品
-      const g = closest(c, ["browse", "coming"], 45);
+      const g = nextHelp(c);
       if (g) return serve(g, ["present", "talk", "catalog", "measure", "guide", "tablet"], turn * 2 + rank);
       const crowd = c.guests[(turn + rank) % Math.max(1, c.guests.length)]; // 附近沒客人：往有客人的展示區移動，邊整理邊等
       const d = nearestDisplay(crowd ? { ...c, here: crowd } : c, turn % 2);
@@ -144,7 +143,9 @@ export function planWork(role: string, c: WorkContext): WorkStep[] {
       return first([act("manual", 5), act("alignPanel", 7), act("screwLow", 8), act("hammerLow", 6), act("shakeTest", 4.5), act("tapeBox", 5)], bay, look);
     }
     case "service": {
-      const g = closest(c, ["queue"], 40), desk = rank % 2 === 1;
+      const waiting = closest(c, ["desk"], 999), g = closest(c, ["queue"], 40), desk = rank % 2 === 1;
+      const seat = p(79.5 + (Math.floor(rank / 2) % 2 ? 0.9 : -0.9), 51.75);
+      if (waiting) return [{ act: "listen", seconds: 3, at: seat, guest: waiting }, { act: pick(["type", "stamp", "inspect"] as const, turn), seconds: 3, guest: waiting }, { act: "handover", seconds: 2, guest: waiting }];
       if (desk && g && turn % 3 === 2) return [{ act: "bow", seconds: 2.2, guest: g }, { act: "listen", seconds: 4, guest: g }, { act: "talk", seconds: 4, guest: g }];
       const side = Math.floor(rank / 2) * 1.8 - 0.9;
       return desk ? first([act(pick(["phone", "inspect", "type", "stamp"] as const, turn), 6), act(pick(["type", "stamp", "handover", "listen"] as const, turn), 4.5)], p(79.5 + side, 51.75), p(79.5 + side, 54))
@@ -169,6 +170,7 @@ export function planWork(role: string, c: WorkContext): WorkStep[] {
     case "server": {
       const clearing = turn % 3 === 2, diner = c.diners.length && !clearing ? pick(c.diners, turn + rank) : null, table = diner ? p(diner.x, diner.z - 1.7) : pick(TABLES, turn + rank * 2), at = p(table.x + 1.15, table.z + 0.9);
       const order = first([act("takeOrder", 9)], p(-19.5 + rank * 1.7, 61.3), p(-19.5 + rank * 1.7, 58));
+      if (c.counterWaiting && turn % 2) return [...order, act("takeOrder", 5)];
       if (!clearing) return [...order, ...first([act("serveMeal", 6), act("pourWater", 6), act("bow", 2.4)], at, table, "trayHold")];
       return [...first([act("clearTable", 7), act("wipeTable", 7)], at, table), ...order];
     }
@@ -182,8 +184,8 @@ export function planWork(role: string, c: WorkContext): WorkStep[] {
       return pick(stops, turn + rank);
     }
     default: {   // 店長
-      const g = closest(c, ["browse", "coming"], 24);
-      if (g && turn % 2) return serve(g, ["talk", "briefing"], turn);
+      const g = closest(c, ["browse"], 24);
+      if (g && turn % 2) return [{ act: "bow", seconds: 1.8, guest: g }, { act: "talk", seconds: 5, guest: g }];
       const d = nearestDisplay(c, turn % 3);
       if (d) return first([act(pick(["tablet", "count", "briefing"] as const, turn), 7), act("arrange", 6), act(pick(["phone", "tablet", "phone"] as const, turn), 6)], d.at, d.look);
       return [act("tablet", 6), act("phone", 6)];

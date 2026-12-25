@@ -4,7 +4,7 @@
 // 不換算任何存檔欄位。裝置端的小紀錄（當天時刻、每週挑戰）只放在
 // localStorage，遺失時只影響當天時刻與個人挑戰紀錄，不影響正式進度。
 
-import type { StaffingMode } from "./data";
+import type { RoleId, StaffingMode } from "./data";
 
 const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
 
@@ -47,9 +47,28 @@ export function localPromoCost(potentialWithoutPromo: number): number {
 export const GROUP_HIRE_FEE = 1500;
 
 // ---------------------------------------------------------------- 結帳能力
-/** 每分鐘可完成的結帳人數 */
+/** 每分鐘可完成的結帳人數。沒有收銀員也沒有自助結帳機時，沒人能結帳 */
 export function checkoutCapacity(cashiersOnDuty: number, selfCheckoutLevel: number): number {
-  return 5 + cashiersOnDuty * 3 + selfCheckoutLevel * 2;
+  return (cashiersOnDuty > 0 ? 5 : 0) + cashiersOnDuty * 3 + selfCheckoutLevel * 2;
+}
+
+// ---------------------------------------------------------------- 店員接待
+/** 需要銷售員介紹才會決定買不買的客人比例；其餘自己逛 */
+export const HELP_SHARE = 0.6;
+/** 結完帳還要到客服櫃台辦事（退換貨、送貨）的客人比例 */
+export const DESK_SHARE = 0.08;
+/** 一位銷售員每分鐘大約能接待幾位（含走過去的時間，由實際運行量得） */
+export const SALES_PER_MIN = 4;
+/** 能力越好，服務越快：70 分為標準 */
+export const servicePace = (skill: number): number => clamp(0.75 + skill / 280, 0.75, 1.15);
+/** 等不到銷售員而離開的客人，占全部進店客人的比例 */
+export function helpLoss(arrivals: number, salesPower: number): number {
+  const need = arrivals * HELP_SHARE;
+  return need > 0 ? HELP_SHARE * (1 - Math.min(1, (salesPower * SALES_PER_MIN) / need)) : 0;
+}
+/** 要接得住所有需要介紹的客人，還差幾位銷售員 */
+export function salesShort(arrivals: number, salesPower: number): number {
+  return Math.max(0, Math.ceil((arrivals * HELP_SHARE) / SALES_PER_MIN - salesPower - 0.05));
 }
 /** 要結帳的人超過結帳能力時，成交機率依比例下降 */
 export function checkoutFactor(arrivals: number, conversion: number, capacity: number): number {
@@ -59,19 +78,86 @@ export function checkoutFactor(arrivals: number, conversion: number, capacity: n
 
 /** 每分鐘最多進店人數：店面大小與店內 100 人上限決定 */
 export const MAX_ARRIVALS = 30;
+
+// ---------------------------------------------------------------- 其他分店：和所在店用同一套接待與結帳標準
+/** 分店每分鐘進店人數，基礎部分和所在店相同；宣傳帶來更多客人，也就需要更多人手 */
+export function branchArrivals(input: { level: number; ads: number; expand: number; satisfaction: number; branchCount: number; dailyIncome: number; lift: number }): number {
+  const base = 5 + input.level * 0.8 + input.ads * 1.4 + input.expand + input.satisfaction / 28 + (input.branchCount - 1) * 0.9 + Math.min(2.2, input.dailyIncome / 16000);
+  return Math.min(MAX_ARRIVALS, base * input.lift);
+}
+const BUY_RATE = 0.8; // 接待到的客人裡，想結帳的比例
+/** 這一班接得住多少生意（0–1）：等不到銷售員、等不到結帳的都算流失 */
+export function servedShare(arrivals: number, salesPower: number, cashiers: number, selfCheckout: number): number {
+  const want = arrivals * BUY_RATE;
+  if (want <= 0) return 1;
+  return Math.min(want * (1 - helpLoss(arrivals, salesPower)), checkoutCapacity(cashiers, selfCheckout)) / want;
+}
+export interface FrontMix { sales: number; cashier: number; others: number; share: number }
+const mixCache = new Map<string, FrontMix>();
+/** 一班 perShift 人時，銷售與收銀各排幾位最好。其他崗位（餐廳、送貨、警衛等）也要有人 */
+export function frontMix(perShift: number, arrivals: number, selfCheckout: number): FrontMix {
+  const key = `${perShift}|${arrivals.toFixed(1)}|${selfCheckout}`, hit = mixCache.get(key);
+  if (hit) return hit;
+  let sales = 0, cashier = 0;
+  const share = (s: number, c: number) => servedShare(arrivals, s, c, selfCheckout);
+  const room = Math.max(1, perShift - Math.min(9, Math.max(4, Math.ceil(perShift / 2)))); // 其他九個崗位：人少時留一半，每班 18 人起全都有人
+  while (sales + cashier < room && share(sales, cashier) < 0.999) {
+    const now = share(sales, cashier), s = share(sales + 1, cashier), c = share(sales, cashier + 1);
+    if (s > now && s >= c) sales += 1;
+    else if (c > now) cashier += 1;
+    // 單補一種沒有用時，兩種都缺：先補相對較少的那種
+    else if (sales <= cashier) sales += 1; else cashier += 1;
+  }
+  const mix = { sales, cashier, others: Math.max(0, perShift - sales - cashier), share: share(sales, cashier) };
+  if (mixCache.size > 4000) mixCache.clear();
+  mixCache.set(key, mix);
+  return mix;
+}
+const OTHER_POSTS: RoleId[] = ["manager", "service", "warehouse", "cleaning", "driver", "server", "chef", "security", "assembly"];
+type RoleCount = Partial<Record<RoleId, number>>;
+/** 每班與整份名冊（含備用）各職位要幾人 */
+export function roleTargets(reserve: number, mix: FrontMix): { shift: RoleCount; roster: RoleCount } {
+  const fill = (n: number): RoleCount => {
+    const out: RoleCount = {};
+    for (let i = 0; i < n; i += 1) { const r = OTHER_POSTS[i < OTHER_POSTS.length ? i : 1 + (i % (OTHER_POSTS.length - 1))]!; out[r] = (out[r] ?? 0) + 1; }
+    return out;
+  };
+  const shift: RoleCount = { ...fill(mix.others), sales: mix.sales, cashier: mix.cashier };
+  const spareSales = Math.min(Math.round(reserve * 0.3), mix.sales), spareCashier = Math.min(Math.round(reserve * 0.3), mix.cashier);
+  const roster: RoleCount = {}, spare = fill(Math.max(0, reserve - spareSales - spareCashier));
+  for (const r of ["sales", "cashier", ...OTHER_POSTS] as RoleId[])
+    roster[r] = (shift[r] ?? 0) * 2 + (r === "sales" ? spareSales : r === "cashier" ? spareCashier : spare[r] ?? 0);
+  return { shift, roster };
+}
+/** 名冊怎麼變成目標編制：新招的人補哪些職位、誰要改任。每個職位留績效最好的，多出來的才改任 */
+export function planRoles(staff: { id: number; role: RoleId; performance?: number }[], hires: number, target: RoleCount): { moves: { id: number; role: RoleId }[]; hireRoles: RoleId[] } {
+  const lacking: RoleId[] = [], surplus: { id: number; performance: number }[] = [];
+  for (const r of ["sales", "cashier", ...OTHER_POSTS] as RoleId[]) {
+    const have = staff.filter((x) => x.role === r).sort((a, b) => (b.performance ?? 70) - (a.performance ?? 70)), want = target[r] ?? 0;
+    for (let i = have.length; i < want; i += 1) lacking.push(r);
+    surplus.push(...have.slice(want).map((x) => ({ id: x.id, performance: x.performance ?? 70 })));
+  }
+  surplus.sort((a, b) => b.performance - a.performance);
+  // 能改任的先改任（不花錢），剩下的缺額給新人
+  const moves = lacking.slice(0, surplus.length).map((role, i) => ({ id: surplus[i]!.id, role }));
+  const rest = lacking.slice(moves.length);
+  return { moves, hireRoles: Array.from({ length: hires }, (_, i) => rest[i] ?? (i % 2 ? "cashier" : "sales")) };
+}
 export type BottleneckId = "traffic" | "checkout" | "stock" | "staff";
 export interface FlowInput {
   arrivals: number; conversion: number; capacity: number;
-  /** 庫存補滿／人手補足時的成交率，用來算真正少賺多少 */
-  conversionStocked: number; conversionStaffed: number;
+  /** 庫存補滿時的成交率，用來算真正少賺多少 */
+  conversionStocked: number;
+  /** 值班銷售員的接待能力（一位標準能力＝1） */
+  salesPower: number;
   /** 客人想買的東西裡，有貨的比例（依熱賣程度加權） */
   stockRatio: number;
 }
 export function bottleneckLosses(input: FlowInput): { checkout: number; stock: number; staff: number } {
   return {
-    checkout: 1 - checkoutFactor(input.arrivals, input.conversion, input.capacity),
+    checkout: 1 - checkoutFactor(input.arrivals * (1 - helpLoss(input.arrivals, input.salesPower)), input.conversion, input.capacity),
     stock: input.stockRatio <= 0 ? 1 : clamp(1 - input.conversion / Math.max(0.1, input.conversionStocked), 0, 1),
-    staff: clamp(1 - input.conversion / Math.max(0.1, input.conversionStaffed), 0, 1),
+    staff: helpLoss(input.arrivals, input.salesPower),
   };
 }
 export interface Bottleneck { id: BottleneckId; loss: number; label: string; detail: string }
@@ -83,8 +169,8 @@ export function findBottleneck(input: FlowInput): Bottleneck {
       detail: `想結帳的客人比結帳能力多，照目前人手，約 ${pct(checkoutLoss)} 會等不到結帳而離開。` },
     { id: "stock", loss: stockLoss, label: "商品缺貨",
       detail: `客人想買的東西有 ${pct(1 - input.stockRatio)} 賣完了，遇到缺貨的客人約六成會直接離開。` },
-    { id: "staff", loss: staffLoss, label: "人手不足",
-      detail: `現場接待人手不夠，成交約少 ${pct(staffLoss)}。` },
+    { id: "staff", loss: staffLoss, label: "缺銷售員",
+      detail: `每分鐘約 ${(input.arrivals * HELP_SHARE).toFixed(1)} 位客人需要介紹，目前的銷售員接不完，約 ${pct(staffLoss)} 的客人會等不到而離開。建議再加 ${salesShort(input.arrivals, input.salesPower)} 位銷售員。` },
   ];
   const worst = list.sort((a, b) => b.loss - a.loss)[0]!;
   if (worst.loss >= 0.03) return worst;
@@ -314,10 +400,11 @@ export interface TodayStats {
   stay: Record<string, number>; // 今天在各分店待了幾個遊戲分鐘
   soldOut: number; // 想買的東西賣完而離開的客人
   traffic: number; // 今天的客流倍率（趕緊急訂單時會變少）
+  lostBy: { sales: number; checkout: number; service: number }; // 流失的客人在等誰
   worked: string[]; // 今天已上班、後來停職或改成備用的人（薪水照付）
 }
 export const emptyToday = (): TodayStats =>
-  ({ customers: 0, sales: 0, converted: 0, cash: 0, lost: 0, jobs: {}, solved: [], promoCost: 0, stay: {}, soldOut: 0, traffic: 1, worked: [] });
+  ({ customers: 0, sales: 0, converted: 0, cash: 0, lost: 0, jobs: {}, solved: [], promoCost: 0, stay: {}, soldOut: 0, traffic: 1, lostBy: { sales: 0, checkout: 0, service: 0 }, worked: [] });
 
 export interface DayStamp { day: number; totalSales: number; totalCustomers: number; pendingProfit: number }
 const dayKey = (slot: string) => `gdragon-furniture-day-v1:${slot}`;
@@ -357,6 +444,7 @@ export function loadDayProgress(slot: string, stamp: DayStamp): { clock: number;
     lost: Math.max(0, Math.trunc(num(t.lost))), jobs,
     promoCost: Math.max(0, num(t.promoCost)), stay: counts(t.stay),
     soldOut: Math.max(0, Math.trunc(num(t.soldOut))), traffic: clamp(num(t.traffic, 1), 0.3, 1),
+    lostBy: { sales: counts(t.lostBy).sales ?? 0, checkout: counts(t.lostBy).checkout ?? 0, service: counts(t.lostBy).service ?? 0 },
     worked: Array.isArray(t.worked) ? t.worked.filter((x): x is string => typeof x === "string").slice(0, 6000) : [],
     solved: Array.isArray(t.solved) ? ids.filter((id) => (t.solved as unknown[]).includes(id)) : [],
   } };

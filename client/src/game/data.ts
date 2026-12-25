@@ -592,10 +592,13 @@ export function planBranchStaffing(input: {
   // 在地宣傳的加成取決於每班人數（人手不足接不住客人）；傳入時
   // potentialGrossDay 必須是「未含在地宣傳」的潛力。
   liftAt?: (perShift: number) => number;
+  // 每班這麼多人、職位排到最好時，接得住多少生意（0–1）；省略＝全部接得住
+  serviceAt?: (perShift: number) => number;
 }): BranchStaffingPlan {
   const potential = Math.max(0, input.potentialGrossDay);
   const wage = Math.max(1, input.avgWage || 450);
-  const liftAt = input.liftAt ?? (() => 1);
+  const promoAt = input.liftAt ?? (() => 1), serviceAt = input.serviceAt ?? (() => 1);
+  const liftAt = (p: number) => promoAt(p) * serviceAt(p);
   const mode = input.mode ?? "max";
   const factor = STAFF_MODE_FACTOR[mode];
   // 試算時把薪資乘上編排方式的倍數，邊際增收高過它才建議擴編；
@@ -645,9 +648,15 @@ export function planBranchStaffing(input: {
         if (netFn(p) > netFn(best)) best = p;
       }
     }
+    // 接待與結帳人手補足之前，每多一人的效益不是平滑遞減，逐一比較
+    if (input.serviceAt) for (let p = 6; p <= 60; p++) if (netFn(p) > netFn(best)) best = p;
     const bestNet = netFn(best);
     for (let p = 6; p <= Math.min(11, best); p++) {
       if (netFn(p) >= bestNet - tolerance) return p;
+    }
+    if (input.serviceAt) {
+      for (let p = 11; p < Math.min(60, best); p++) if (netFn(p) >= bestNet - tolerance) return p;
+      return best;
     }
     let leanLo = 11;
     let leanHi = best;
