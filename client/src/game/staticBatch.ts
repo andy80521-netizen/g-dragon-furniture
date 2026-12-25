@@ -25,6 +25,17 @@ const isSolid = (m: THREE.Material, changing: Set<THREE.Material>): m is THREE.M
   m instanceof THREE.MeshStandardMaterial && m.constructor === THREE.MeshStandardMaterial && !changing.has(m) && !m.map && !m.normalMap && !m.roughnessMap && !m.metalnessMap && !m.alphaMap && !m.emissiveMap
   && !m.vertexColors && !m.flatShading && m.side === THREE.FrontSide && m.envMapIntensity === 1 && m.emissiveIntensity <= 1 && m.opacity === 1 && m.alphaTest === 0;
 
+/** 第二套外觀（台北黑金）：零件事先記在 userData.lux，合併時把兩套顏色都存好，切換時不必重蓋 */
+const luxOf = (mesh: THREE.Mesh) => mesh.userData.lux as THREE.MeshStandardMaterial | undefined;
+export function applyLook(root: THREE.Object3D, lux: boolean) {
+  root.traverse((o) => {
+    const mesh = o as THREE.Mesh, look = mesh.userData.look as Record<"base" | "lux", Record<string, THREE.InterleavedBufferAttribute>> | undefined;
+    if (look) { for (const [name, attribute] of Object.entries(look[lux ? "lux" : "base"])) mesh.geometry.setAttribute(name, attribute); return; }
+    const material = luxOf(mesh);
+    if (material) { mesh.userData.base ??= mesh.material; mesh.material = lux ? material : mesh.userData.base; }
+  });
+}
+
 /**
  * 合併 root 底下固定的零件。
  * toggles：會整組顯示或隱藏的群組，各自合併，不會混在一起；moving：會動或會換圖的物件，保持原樣。
@@ -46,7 +57,8 @@ export function batchStatic(root: THREE.Object3D, toggles: Set<THREE.Object3D>, 
         const solid = isSolid(m, changing), box = g.boundingBox ?? (g.computeBoundingBox(), g.boundingBox!);
         box.getCenter(at).applyMatrix4(mesh.matrixWorld);
         const cell = solid ? CELL : TEXTURED_CELL;
-        const key = [parent.id, solid ? "solid" : m.uuid, mesh.castShadow, mesh.receiveShadow, mesh.renderOrder, Math.floor(at.x / cell), Math.floor(at.z / cell)].join("|");
+        const lux = luxOf(mesh);
+        const key = [parent.id, solid ? "solid" : m.uuid, solid ? !!lux : lux?.uuid, mesh.castShadow, mesh.receiveShadow, mesh.renderOrder, Math.floor(at.x / cell), Math.floor(at.z / cell)].join("|");
         let b = buckets.get(key);
         if (!b) buckets.set(key, b = { parent, inverse: parent.matrixWorld.clone().invert(), material: m, solid, cast: mesh.castShadow, receive: mesh.receiveShadow, order: mesh.renderOrder, meshes: [], vertices: 0, indices: 0 });
         b.meshes.push(mesh); b.vertices += g.attributes.position.count; b.indices += g.index ? g.index.count : g.attributes.position.count;
@@ -62,6 +74,7 @@ export function batchStatic(root: THREE.Object3D, toggles: Set<THREE.Object3D>, 
     before += b.meshes.length; after += 1;
     const pos = new Float32Array(b.vertices * 3), nor = new Int8Array(b.vertices * 4), index = b.vertices > 65535 ? new Uint32Array(b.indices) : new Uint16Array(b.indices);
     const uv = b.solid ? null : new Float32Array(b.vertices * 2), color = b.solid ? new Uint16Array(b.vertices * 4) : null, surface = b.solid ? new Uint8Array(b.vertices * 4) : null, glow = b.solid ? new Uint16Array(b.vertices * 4) : null;
+    const hasLux = b.solid && !!luxOf(b.meshes[0]!), color2 = hasLux ? new Uint16Array(b.vertices * 4) : null, surface2 = hasLux ? new Uint8Array(b.vertices * 4) : null;
     let v = 0, k = 0;
     for (const mesh of b.meshes) {
       const g = mesh.geometry, gp = g.attributes.position!, gn = g.attributes.normal!, gu = g.attributes.uv;
@@ -74,6 +87,11 @@ export function batchStatic(root: THREE.Object3D, toggles: Set<THREE.Object3D>, 
         if (color && surface && glow) {
           color[v * 4] = m.color.r * 65535; color[v * 4 + 1] = m.color.g * 65535; color[v * 4 + 2] = m.color.b * 65535;
           surface[v * 4] = m.roughness * 255 + 0.5; surface[v * 4 + 1] = m.metalness * 255 + 0.5;
+          if (color2 && surface2) {
+            const l = luxOf(mesh) ?? m;
+            color2[v * 4] = l.color.r * 65535; color2[v * 4 + 1] = l.color.g * 65535; color2[v * 4 + 2] = l.color.b * 65535;
+            surface2[v * 4] = l.roughness * 255 + 0.5; surface2[v * 4 + 1] = l.metalness * 255 + 0.5;
+          }
           const e = Math.min(1, m.emissiveIntensity) * 65535;
           glow[v * 4] = m.emissive.r * e; glow[v * 4 + 1] = m.emissive.g * e; glow[v * 4 + 2] = m.emissive.b * e;
         }
@@ -93,6 +111,11 @@ export function batchStatic(root: THREE.Object3D, toggles: Set<THREE.Object3D>, 
     geo.setIndex(new THREE.BufferAttribute(index, 1));
     geo.computeBoundingSphere();
     const out = new THREE.Mesh(geo, b.solid ? staticSolidMaterial() : b.material);
+    if (color2 && surface2) out.userData.look = {
+      base: { color: geo.getAttribute("color"), surface: geo.getAttribute("surface") },
+      lux: { color: new THREE.InterleavedBufferAttribute(new THREE.InterleavedBuffer(color2, 4), 3, 0, true), surface: new THREE.InterleavedBufferAttribute(new THREE.InterleavedBuffer(surface2, 4), 2, 0, true) },
+    };
+    else if (!b.solid && luxOf(b.meshes[0]!)) out.userData.lux = luxOf(b.meshes[0]!);
     out.castShadow = b.cast; out.receiveShadow = b.receive; out.renderOrder = b.order; out.matrixAutoUpdate = false; out.name = "static-batch";
     for (const mesh of b.meshes) mesh.removeFromParent();
     b.parent.add(out);

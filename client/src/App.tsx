@@ -6,7 +6,7 @@ import {
   Sparkles, Trash2, Trophy, Users, Volume2, VolumeX, X, Briefcase, Heart,
   Shield, ChefHat, UtensilsCrossed, Siren, UserCheck, Tv, Globe, ShoppingCart, Newspaper, Factory,
   Sun, Cloud, CloudRain, Snowflake, CloudFog, ArrowLeft, Sunset, Moon, Menu, Bell, LineChart,
-  Truck, Star, Music, Mic, BarChart3
+  Truck, Star, Music, Mic, BarChart3, Backpack, EyeOff, Hand,
 } from "lucide-react";
 import { api } from "./api";
 import {
@@ -57,6 +57,8 @@ import {
   gameAudio, audioProfileOf, loadAudioSettings, type AudioSettings,
 } from "./game/audio";
 
+/** 主畫面按鈕共用的黑底金邊圓形 */
+const HUD_ROUND = "flex items-center justify-center rounded-full border-2 border-[#c9a05a] bg-[#100f12]/85 text-[#f4e3bf] shadow-lg";
 type Panel = "menu" | "notices" | "overview" | "dashboard" | "products" | "staff" | "hr" | "company" | "upgrades" | "branches" | "roles" | "promo" | "cart" | "delivery" | "hq" | null;
 
 // Sunny 與 Hu 各自獨立的存檔格，分開測試、互不覆蓋。開始畫面選好存檔格
@@ -6089,6 +6091,10 @@ export function App() {
     setKnob({ x: dx, y: dy });
     sceneRef.current?.setMove(dx / max, dy / max);
   };
+  // 黑金圓形按鈕；hudHidden 只影響畫面，不進存檔
+  const [hudHidden, setHudHidden] = useState(false);
+  const [running, setRunning] = useState(false);
+  const run = (on: boolean) => { setRunning(on); sceneRef.current?.setRun(on); };
   const joyEnd = () => {
     joyPointer.current = null;
     setKnob({ x: 0, y: 0 });
@@ -6216,7 +6222,7 @@ export function App() {
           </div>
         </div>
       )}
-      {started && !panel && !workstation && (
+      {started && !panel && !workstation && !hudHidden && (
         <div className="pointer-events-none absolute left-1/2 top-1/2 z-10 -translate-x-1/2 -translate-y-1/2" aria-hidden="true">
           <div className="h-2 w-2 rounded-full bg-white/85 ring-2 ring-black/25" />
         </div>
@@ -6224,9 +6230,25 @@ export function App() {
 
       {/* Slim top strip: only realtime info stays resident (money,
           day/time, satisfaction); everything else lives in the menu. */}
-      {started && (
+      {/* 隱藏介面後只留眼睛按鈕，再按一次恢復 */}
+      {started && !panel && !workstation && (
+        <div className="pointer-events-none absolute inset-x-0 top-0 z-[24] pt-safe">
+          <div className="mx-3 mt-[62px] flex justify-between">
+            {hudHidden ? <span /> : (
+              <button type="button" aria-label={`背包：打開購物推車（${g.cart.length} 件）`} onClick={() => navigatePanel("cart")} className={`pointer-events-auto relative h-11 w-11 ${HUD_ROUND}`}>
+                <Backpack size={20} />
+                {g.cart.length > 0 && <span className="absolute -right-1 -top-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-[#d9b26a] px-0.5 text-[9px] font-black text-[#100f12]">{g.cart.length}</span>}
+              </button>
+            )}
+            <button type="button" aria-label={hudHidden ? "顯示介面" : "隱藏介面"} aria-pressed={hudHidden} onClick={() => { setHudHidden(!hudHidden); joyEnd(); run(false); }} className={`pointer-events-auto h-11 w-11 ${HUD_ROUND} ${hudHidden ? "opacity-60" : ""}`}>
+              {hudHidden ? <EyeOff size={20} /> : <Eye size={20} />}
+            </button>
+          </div>
+        </div>
+      )}
+      {started && (panel || workstation || !hudHidden) && (
       <div className="pointer-events-none absolute inset-x-0 top-0 z-[25] pt-safe">
-        <div className="mx-2 mt-2 flex items-center gap-2 rounded-full bg-[#17171c]/90 py-1.5 pl-3.5 pr-1.5 max-[349px]:gap-1.5 max-[349px]:pl-3 text-white shadow-xl backdrop-blur">
+        <div className="mx-2 mt-2 flex items-center gap-2 rounded-full border border-[#c9a05a]/70 bg-[#100f12]/90 py-1.5 pl-3.5 pr-1.5 max-[349px]:gap-1.5 max-[349px]:pl-3 text-white shadow-xl backdrop-blur">
           <div className="min-w-0 shrink overflow-hidden leading-tight">
             <div className="flex items-center gap-1 whitespace-nowrap text-[13px] font-black text-[#f5c542]"
               aria-label={`資金 ${fmt(mode === "customer" ? g.wallet : g.money)}`}>
@@ -6247,7 +6269,7 @@ export function App() {
             <div className="pointer-events-auto flex shrink-0 gap-1">
               <button type="button" aria-label={noticeUnread > 0 ? `查看通知歷史（${noticeUnread} 則未讀）` : "查看通知歷史"}
                 onClick={openNotices}
-                className="relative flex h-9 w-9 items-center justify-center rounded-full bg-white/15 text-white">
+                className="relative flex h-9 w-9 items-center justify-center rounded-full border border-[#c9a05a]/80 bg-white/5 text-[#f4e3bf]">
                 <Bell size={17} />
                 {noticeUnread > 0 && (
                   <span className="absolute -right-0.5 -top-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-[#e11d48] px-0.5 text-[9px] font-black text-white">
@@ -6256,11 +6278,11 @@ export function App() {
                 )}
               </button>
               <button type="button" aria-label={paused ? "繼續遊戲" : "暫停遊戲"} onClick={togglePause}
-                className="flex h-9 w-9 items-center justify-center rounded-full bg-white/15 text-white">
+                className="flex h-9 w-9 items-center justify-center rounded-full border border-[#c9a05a]/80 bg-white/5 text-[#f4e3bf]">
                 {paused ? <Play size={17} /> : <Pause size={17} />}
               </button>
               <button type="button" aria-label="開啟選單" onClick={() => { setPanelHistory([]); setPanel("menu"); }}
-                className="flex h-9 w-9 items-center justify-center rounded-full bg-[#f5c542] text-[#17171c]">
+                className="flex h-9 w-9 items-center justify-center rounded-full border-2 border-[#d9b26a] bg-[#d9b26a] text-[#100f12]">
                 <Menu size={18} />
               </button>
             </div>
@@ -6297,7 +6319,7 @@ export function App() {
           return (
             <div className="mx-2 mt-1.5 flex justify-center">
               <button type="button" aria-label={`目前瓶頸：${b.label}，點開看解法`} onClick={() => setBottleneckOpen(true)}
-                className={`pointer-events-auto min-h-9 rounded-full px-3.5 py-1.5 text-xs font-black shadow ${b.id === "traffic" ? "bg-white/92 text-[#17171c]" : "bg-[#f5c542] text-[#17171c]"}`}>
+                className={`pointer-events-auto min-h-9 rounded-full px-3.5 py-1.5 text-xs font-black shadow ${b.id === "traffic" ? "border border-[#c9a05a]/70 bg-[#100f12]/85 text-[#f4e3bf]" : "bg-[#d9b26a] text-[#100f12]"}`}>
                 {crowd && crowd.waitingSales > 0 && b.id === "staff" ? `${crowd.waitingSales} 位客人等銷售員・今天流失 ${todayRef.current.lostBy.sales} 位`
                   : crowd && crowd.queueing > 2 && b.id === "checkout" ? `${crowd.queueing} 位客人等結帳・今天流失 ${todayRef.current.lostBy.checkout} 位`
                     : `瓶頸：${b.label}${b.loss > 0 ? `・少賺約 ${Math.round(b.loss * 100)}%` : ""}`} ›
@@ -6327,19 +6349,19 @@ export function App() {
       )}
 
       {/* Joystick */}
-      {started && !panel && !workstation && (
+      {started && !panel && !workstation && !hudHidden && (
         <div className="absolute bottom-safe-offset-5 left-4">
           <div
             ref={joyBaseRef}
             role="application"
             aria-label="虛擬搖桿：拖動移動角色"
-            className="relative h-28 w-28 touch-none rounded-full border-2 border-white/50 bg-black/25 backdrop-blur-sm"
+            className="relative h-28 w-28 touch-none rounded-full border-2 border-[#c9a05a]/75 bg-[#100f12]/45"
             onPointerDown={(e) => { joyPointer.current = e.pointerId; (e.target as HTMLElement).setPointerCapture(e.pointerId); joyMove(e.clientX, e.clientY); }}
             onPointerMove={(e) => { if (joyPointer.current === e.pointerId) joyMove(e.clientX, e.clientY); }}
             onPointerUp={joyEnd}
             onPointerCancel={joyEnd}
           >
-            <div className="absolute left-1/2 top-1/2 flex h-12 w-12 items-center justify-center rounded-full bg-[#f5c542] text-[10px] font-black text-[#17171c] shadow-xl"
+            <div className="absolute left-1/2 top-1/2 flex h-12 w-12 items-center justify-center rounded-full border-2 border-[#d9b26a] bg-[#f4e3bf]/30 text-[10px] font-black text-white shadow-xl"
               style={{ transform: `translate(calc(-50% + ${knob.x}px), calc(-50% + ${knob.y}px))` }}>
               移動
             </div>
@@ -6349,24 +6371,24 @@ export function App() {
 
       {/* Action buttons: one big primary (體驗) + small secondary
           buttons, reference-style; everything else is in the menu. */}
-      {started && !panel && !workstation && (
+      {started && !panel && !workstation && !hudHidden && (
         <div className="absolute bottom-safe-offset-5 right-4 flex flex-col items-end gap-2">
           {near && <div className="max-w-[170px] rounded-xl bg-black/65 px-2.5 py-1 text-center text-[11px] font-medium text-white">{near.name}</div>}
           <div className="flex gap-1.5">
             <button type="button" aria-label="向左轉頭" onClick={() => sceneRef.current?.rotateCamera(0.5)}
-              className="flex h-10 w-10 items-center justify-center rounded-full bg-white/85 text-[#17171c] shadow-lg">
+              className={`h-10 w-10 ${HUD_ROUND}`}>
               <RotateCcw size={17} />
             </button>
             <button type="button" aria-label="向右轉頭" onClick={() => sceneRef.current?.rotateCamera(-0.5)}
-              className="flex h-10 w-10 items-center justify-center rounded-full bg-white/85 text-[#17171c] shadow-lg">
+              className={`h-10 w-10 ${HUD_ROUND}`}>
               <RotateCw size={17} />
             </button>
             <button type="button" aria-label="抬頭看" onClick={() => sceneRef.current?.pitchCamera(0.32)}
-              className="flex h-10 w-10 items-center justify-center rounded-full bg-[#17171c]/90 text-white shadow-lg">
+              className={`h-10 w-10 ${HUD_ROUND}`}>
               <ChevronUp size={19} />
             </button>
             <button type="button" aria-label="低頭看" onClick={() => sceneRef.current?.pitchCamera(-0.32)}
-              className="flex h-10 w-10 items-center justify-center rounded-full bg-[#17171c]/90 text-white shadow-lg">
+              className={`h-10 w-10 ${HUD_ROUND}`}>
               <ChevronDown size={19} />
             </button>
           </div>
@@ -6396,7 +6418,7 @@ export function App() {
                       gameAudio.speakLine(g.branchId, profile.customerLines[idx]!, "customer", true);
                     }
                   }}
-                  className="flex h-11 w-11 flex-col items-center justify-center rounded-full bg-[#d14d8b]/95 text-[9px] font-black text-white shadow-lg">
+                  className={`h-12 w-12 flex-col text-[9px] font-black ${HUD_ROUND}`}>
                   <Users size={16} />對話
                 </button>
               )}
@@ -6413,6 +6435,13 @@ export function App() {
                   <Trash2 size={16} />搗亂
                 </button>
               )}
+              <button type="button" aria-label="按住跑步" aria-pressed={running}
+                onPointerDown={(e) => { e.currentTarget.setPointerCapture(e.pointerId); run(true); }}
+                onPointerUp={() => run(false)} onPointerCancel={() => run(false)} onLostPointerCapture={() => run(false)} onContextMenu={(e) => e.preventDefault()}
+                className={`h-16 w-16 touch-none flex-col text-[10px] font-black ${HUD_ROUND} ${running ? "!bg-[#d9b26a] !text-[#100f12]" : ""}`}>
+                <svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><circle cx="15.6" cy="4" r="1.7" fill="currentColor" /><path d="M13.4 8.2 10.6 13l3.8 2.6L12.8 21M10.6 13l-1.8 3.6H4.6M13.4 8.2 9.2 8 6.8 11M13.4 8.2l2.6 3h3.6" /></svg>
+                跑步
+              </button>
             </div>
             <button
               type="button"
@@ -6420,10 +6449,10 @@ export function App() {
               disabled={!near}
               onClick={doInteract}
               className={`flex h-[88px] w-[88px] flex-col items-center justify-center rounded-full text-center shadow-2xl transition ${
-                near ? "bg-[#0a7a5c] text-white ring-4 ring-[#f5c542]" : "bg-black/30 text-white/60"
+                near ? "border-2 border-[#d9b26a] bg-[#100f12]/92 text-[#f4e3bf] ring-4 ring-[#d9b26a]/45" : "border-2 border-[#c9a05a]/45 bg-[#100f12]/45 text-[#f4e3bf]/70"
               }`}
             >
-              <Armchair size={28} />
+              <Hand size={28} />
               <span className="px-1 text-[13px] font-black leading-tight">{near ? near.verb : "體驗"}</span>
             </button>
           </div>
