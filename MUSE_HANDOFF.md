@@ -2,7 +2,7 @@
 
 ## 任務 008（第二批）：店員走路、工作動作、休息通知、流暢度
 
-- 狀態：待 Muse 建置新的測試版，再由 Hu 手機測試
+- 狀態：Muse 已建置新的測試版（正式 SDK、36 項測試通過），待 Hu 手機測試
 - 日期：2026-12-25
 - 分支：`hu/staff-uniform`
 - Commit：`5a45ebf94d632564f5075d6070f7bc7415dc04dd`（取代 `483c42e`）
@@ -31,7 +31,14 @@
 4. 切換到其他分店再回來，畫面正常。
 
 ### 驗證結果
-（待填）
+Muse 於 2026-12-25 在 Hu 這邊以正式 `@hatch/space-sdk` 建置同一個隔離測試 Space，鎖定 commit `5a45ebf94d632564f5075d6070f7bc7415dc04dd`。執行程式 `client/`、`server/`、`drizzle/`、`tsconfig.base.json`、`bunfig.toml` 共 40 檔逐字複製並以 SHA-256 雜湊比對一致（新增 `staffMotion.ts`、`staffProps.ts`、`staffWork.ts`、`staticBatch.ts`）；只保留測試 Space 自己的 `space.json` 名稱/slug/icon 與正式 SDK 相依路徑，沒有使用 `tools/dev` 替代版，也沒有修改遊戲程式。測試連結已直接給 Hu，不寫進本文件。
+
+1. 正式建置/測試/型別：通過。正式 SDK 建置成功；36 項規則測試 36 pass / 0 fail（20384 expect，含新增五項：休息通知只說誰在休息/幾位/原崗位有沒有人、每個部門至少五種工作動作、有客人時銷售員去服務客人、所有動作姿勢與工具有效、男女各三種走路方式踩地不滑）；client/server 型別檢查皆 exit 0。
+2. 程式包大小：client JS 6,288,984 bytes（gzip 3,558,510 bytes），CSS 58,278 bytes（gzip 10,362 bytes），server `actions.js` 207,200 bytes。正式 SDK 產出仍為單一 client JS，未見男女模型獨立 chunk。
+3. 開始畫面/手機寬度/console：audit 通過；桌面與手機 390px 開始畫面皆正常，手機水平溢出 0，console error 為空。audit 封鎖 Google Fonts 外部請求屬檢查環境限制，不列為程式錯誤。開始畫面顯示本測試 Space 既有合成測試存檔（標示 Sunny 的格子第 2 天、資金 A$233,308、Lv.2、1 間分店、85 人；Hu 格尚無存檔），未連 Sunny Space 或真實存檔。
+4. 遊戲內畫面：未在 audit 完成驗證。探針點選進入遊戲後，軟體 WebGL 環境主執行緒逾時（30 秒），無法截圖確認走路自然度、各職位/工廠/總部工作動作、零件合併後建築/招牌/陳列是否缺件或顏色不對、人多/換班流暢度與換分店再回來；重載後開始畫面與 console 仍正常。這些項目待 Hu 手機實機檢查（見上方「請 Hu 用手機看」）。
+
+全程未動 Sunny/Hu 真實存檔、未執行 `seedHuTestSave`／`restoreReportedProgress`／`resetGame`、未合併 PR #5、未覆蓋正式版、未上線、未傳訊息給 Sunny。是否合併與上線由 Hu 手機測試後決定。
 
 ## 任務 008（第一批）：店員真人比例模型、新制服與髮型臉型混搭
 
