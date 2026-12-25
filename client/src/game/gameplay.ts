@@ -472,3 +472,33 @@ export function loadChallenge(slot: string): ChallengeState | null {
     best: { customers: num(b.customers), jobs: num(b.jobs), revenue: num(b.revenue) } };
 }
 export const saveChallenge = (slot: string, c: ChallengeState): void => writeLocal(challengeKey(slot), c);
+
+// ---------- 店員外觀：跟著員工本人 ----------
+const FEMALE_NAMES = new Set((
+  "Emma Olivia Ava Sophia Lily Mia Charlotte Amelia Evelyn Harper Ella Grace Aria Scarlett Violet Luna Stella Sofia Chloe Zoe Ruby Nora Ivy Maya Lena Tara Wendy Priya Anya "
+  + "Nina Rosa Tina Vera Xena Yara Beth Dana Faye Hana Jade Lara Bella Daisy Fiona Hannah Jasmine Paula Xenia Zara Bianca Delia Farah Helena Julia Livia Nadia Petra Selin Uma Wanda "
+  + "Alma Celia Elin Greta Ines Katja Mira Olga Ruth Tilda").split(" "));
+const MALE_NAMES = new Set((
+  "Alex Ryan Ethan Lucas Noah James Kevin Benjamin Henry Jack Leo Owen Mason Logan Caleb Isaac Aaron Marco Adam Luke Max Sam Eli Hugo Felix Oscar Victor Yusuf Kenji Omar Paul Simon "
+  + "Umar Will Zane Alan Carl Eric Glen Ivan Kyle Gavin Ian Marcus Quinn Walter Andre Cedric Emil Gustav Igor Kaspar Mateo Otto Ramon Tomas Viktor Xander Zoltan Boris Dario Fabio "
+  + "Henrik Jonas Lars Nils Pavel Soren").split(" "));
+export interface StaffAppearance { female: boolean; face: number; style: number; hair: number; skin: number; seed: number }
+/** 由名字算出固定外觀，不必存檔。員工編號在讀檔時會重排，所以不能用編號；不在名單上的名字由算式決定男女 */
+export function staffAppearance(name: string): StaffAppearance {
+  let h = 2166136261;
+  for (const c of name.trim()) h = Math.imul(h ^ c.codePointAt(0)!, 16777619) >>> 0;
+  const roll = (n: number) => { h = Math.imul(h ^ (h >>> 15), 2246822507) >>> 0; h = (h ^ (h >>> 13)) >>> 0; return h % n; };
+  const first = name.trim().split(/\s+/)[0] ?? "", coin = roll(2) === 1;
+  const female = FEMALE_NAMES.has(first) || (!MALE_NAMES.has(first) && coin);
+  return { female, face: roll(6), style: roll(6), hair: roll(6), skin: roll(4), seed: roll(1000) };
+}
+/** 總部每個部門只顯示一位代表：第 1、3、5、7 個部門優先男生，其餘優先女生；沒有合適的人就用原本那位 */
+export function hqRepresentative<T extends { name: string }>(index: number, present: T[], fallback: T): T {
+  return present.find((x) => staffAppearance(x.name).female === (index % 2 === 1)) ?? fallback;
+}
+
+/** 休息通知：誰在休息、共幾位、原崗位有沒有人 */
+export function restNotice(names: string[], emptyPosts: string[]): string {
+  const shown = names.slice(0, 4).join("、") + (names.length > 4 ? "…" : "");
+  return `休息中 ${names.length} 位：${shown}｜${emptyPosts.length ? `無人崗位：${emptyPosts.join("、")}` : "原崗位都有人"}`;
+}
