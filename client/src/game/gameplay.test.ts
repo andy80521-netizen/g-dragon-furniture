@@ -4,7 +4,7 @@ import {
   loadDayProgress, openCostMultiplier, panelLock, priceTraffic, PRICE_TICKET,
   branchDailyUnits, branchStockFactor, drainStock, loadStaffMode, saveStaffMode, LISTING, ISSUE_SHARES, issuePriceFactor, logisticsPlan, priceReversion, shareAnchor, companyCostScale, mediaCost, questReward, questTarget, renovationCost, starNeeds, branchStars, stockFactor,
   promoLift, rescueOptions, rollChallenge, saveDayProgress, seasonOf, staffAppearance, hqRepresentative, restNotice,
-  checkoutCapacity, helpLoss, HELP_SHARE, salesShort, servicePace,
+  checkoutCapacity, helpLoss, HELP_SHARE, salesShort, servicePace, branchArrivals, frontMix, planRoles, roleTargets, servedShare,
 } from "./gameplay";
 import { ACTS, CARRY_ACTS, FEMALE_GAITS, footPath, gaitOf, MALE_GAITS, PoseWriter } from "./staffMotion";
 import { PROP_IDS } from "./staffProps";
@@ -240,4 +240,33 @@ test("沒有店員就不能往下走：結帳與接待都看實際在崗的人",
   expect(helpLoss(20, 1)).toBeGreaterThan(helpLoss(20, 2));
   const short = salesShort(20, 1); expect(short).toBeGreaterThan(0); expect(helpLoss(20, 1 + short)).toBeCloseTo(0, 1);
   expect(salesShort(5, 3)).toBe(0); expect(servicePace(70)).toBeCloseTo(1); expect(servicePace(95)).toBeGreaterThan(servicePace(60));
+});
+
+test("其他分店和所在店同一套標準：沒有銷售或收銀就接不住生意", () => {
+  expect(servedShare(20, 9, 0, 0)).toBe(0); expect(servedShare(20, 9, 9, 0)).toBe(1); expect(servedShare(0, 0, 0, 0)).toBe(1);
+  expect(servedShare(20, 0, 9, 0)).toBeCloseTo(1 - HELP_SHARE);
+  expect(servedShare(20, 1, 1, 0)).toBeLessThan(servedShare(20, 2, 2, 0)); expect(servedShare(20, 2, 2, 0)).toBeLessThan(servedShare(20, 3, 4, 0));
+  const small = { level: 1, ads: 0, expand: 0, satisfaction: 80, branchCount: 1, dailyIncome: 8000, lift: 1 };
+  expect(branchArrivals(small)).toBeGreaterThan(8); expect(branchArrivals(small)).toBeLessThan(12);
+  expect(branchArrivals({ ...small, level: 20, ads: 5, expand: 5, branchCount: 50 })).toBe(30);
+});
+test("每班職位分配：人越多接得越多，人夠時每個崗位都有人", () => {
+  let last = 0;
+  for (let n = 5; n <= 40; n += 1) {
+    const mix = frontMix(n, 30, 0);
+    expect(mix.sales + mix.cashier + mix.others).toBe(n); expect(mix.others).toBeGreaterThanOrEqual(Math.min(9, Math.max(4, Math.floor(n / 2))));
+    expect(mix.share).toBeGreaterThanOrEqual(last - 1e-9); last = mix.share;
+  }
+  expect(last).toBeCloseTo(1, 1); expect(frontMix(40, 30, 3).cashier).toBeLessThan(frontMix(40, 30, 0).cashier);
+});
+test("改任：總人數不變、留下績效好的，排到剛好後不再變動", () => {
+  const roster = makeBranchStaff("tokyo", 3, new Set(), 1).map((x, i) => ({ ...x, performance: 60 + i }));
+  const mix = frontMix(10, 14, 0), target = roleTargets(4, mix);
+  expect(Object.values(target.roster).reduce((a, n) => a + (n ?? 0), 0)).toBe(24);
+  const first = planRoles(roster, 0, target.roster), changed = new Map(first.moves.map((m) => [m.id, m.role]));
+  expect(first.moves.length).toBeGreaterThan(0); expect(new Set(first.moves.map((m) => m.id)).size).toBe(first.moves.length);
+  const after = roster.map((x) => ({ ...x, role: changed.get(x.id) ?? x.role }));
+  expect(planRoles(after, 0, target.roster).moves.length).toBe(0);
+  expect(after.filter((x) => x.role === "sales").length).toBeGreaterThanOrEqual(target.roster.sales!);
+  const hire = planRoles(roster.slice(0, 12), 12, target.roster); expect(hire.hireRoles.length).toBe(12);
 });

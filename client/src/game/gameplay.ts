@@ -4,7 +4,7 @@
 // 不換算任何存檔欄位。裝置端的小紀錄（當天時刻、每週挑戰）只放在
 // localStorage，遺失時只影響當天時刻與個人挑戰紀錄，不影響正式進度。
 
-import type { StaffingMode } from "./data";
+import type { RoleId, StaffingMode } from "./data";
 
 const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
 
@@ -78,6 +78,71 @@ export function checkoutFactor(arrivals: number, conversion: number, capacity: n
 
 /** 每分鐘最多進店人數：店面大小與店內 100 人上限決定 */
 export const MAX_ARRIVALS = 30;
+
+// ---------------------------------------------------------------- 其他分店：和所在店用同一套接待與結帳標準
+/** 分店每分鐘進店人數，基礎部分和所在店相同；宣傳帶來更多客人，也就需要更多人手 */
+export function branchArrivals(input: { level: number; ads: number; expand: number; satisfaction: number; branchCount: number; dailyIncome: number; lift: number }): number {
+  const base = 5 + input.level * 0.8 + input.ads * 1.4 + input.expand + input.satisfaction / 28 + (input.branchCount - 1) * 0.9 + Math.min(2.2, input.dailyIncome / 16000);
+  return Math.min(MAX_ARRIVALS, base * input.lift);
+}
+const BUY_RATE = 0.8; // 接待到的客人裡，想結帳的比例
+/** 這一班接得住多少生意（0–1）：等不到銷售員、等不到結帳的都算流失 */
+export function servedShare(arrivals: number, salesPower: number, cashiers: number, selfCheckout: number): number {
+  const want = arrivals * BUY_RATE;
+  if (want <= 0) return 1;
+  return Math.min(want * (1 - helpLoss(arrivals, salesPower)), checkoutCapacity(cashiers, selfCheckout)) / want;
+}
+export interface FrontMix { sales: number; cashier: number; others: number; share: number }
+const mixCache = new Map<string, FrontMix>();
+/** 一班 perShift 人時，銷售與收銀各排幾位最好。其他崗位（餐廳、送貨、警衛等）也要有人 */
+export function frontMix(perShift: number, arrivals: number, selfCheckout: number): FrontMix {
+  const key = `${perShift}|${arrivals.toFixed(1)}|${selfCheckout}`, hit = mixCache.get(key);
+  if (hit) return hit;
+  let sales = 0, cashier = 0;
+  const share = (s: number, c: number) => servedShare(arrivals, s, c, selfCheckout);
+  const room = Math.max(1, perShift - Math.min(9, Math.max(4, Math.ceil(perShift / 2)))); // 其他九個崗位：人少時留一半，每班 18 人起全都有人
+  while (sales + cashier < room && share(sales, cashier) < 0.999) {
+    const now = share(sales, cashier), s = share(sales + 1, cashier), c = share(sales, cashier + 1);
+    if (s > now && s >= c) sales += 1;
+    else if (c > now) cashier += 1;
+    // 單補一種沒有用時，兩種都缺：先補相對較少的那種
+    else if (sales <= cashier) sales += 1; else cashier += 1;
+  }
+  const mix = { sales, cashier, others: Math.max(0, perShift - sales - cashier), share: share(sales, cashier) };
+  if (mixCache.size > 4000) mixCache.clear();
+  mixCache.set(key, mix);
+  return mix;
+}
+const OTHER_POSTS: RoleId[] = ["manager", "service", "warehouse", "cleaning", "driver", "server", "chef", "security", "assembly"];
+type RoleCount = Partial<Record<RoleId, number>>;
+/** 每班與整份名冊（含備用）各職位要幾人 */
+export function roleTargets(reserve: number, mix: FrontMix): { shift: RoleCount; roster: RoleCount } {
+  const fill = (n: number): RoleCount => {
+    const out: RoleCount = {};
+    for (let i = 0; i < n; i += 1) { const r = OTHER_POSTS[i < OTHER_POSTS.length ? i : 1 + (i % (OTHER_POSTS.length - 1))]!; out[r] = (out[r] ?? 0) + 1; }
+    return out;
+  };
+  const shift: RoleCount = { ...fill(mix.others), sales: mix.sales, cashier: mix.cashier };
+  const spareSales = Math.min(Math.round(reserve * 0.3), mix.sales), spareCashier = Math.min(Math.round(reserve * 0.3), mix.cashier);
+  const roster: RoleCount = {}, spare = fill(Math.max(0, reserve - spareSales - spareCashier));
+  for (const r of ["sales", "cashier", ...OTHER_POSTS] as RoleId[])
+    roster[r] = (shift[r] ?? 0) * 2 + (r === "sales" ? spareSales : r === "cashier" ? spareCashier : spare[r] ?? 0);
+  return { shift, roster };
+}
+/** 名冊怎麼變成目標編制：新招的人補哪些職位、誰要改任。每個職位留績效最好的，多出來的才改任 */
+export function planRoles(staff: { id: number; role: RoleId; performance?: number }[], hires: number, target: RoleCount): { moves: { id: number; role: RoleId }[]; hireRoles: RoleId[] } {
+  const lacking: RoleId[] = [], surplus: { id: number; performance: number }[] = [];
+  for (const r of ["sales", "cashier", ...OTHER_POSTS] as RoleId[]) {
+    const have = staff.filter((x) => x.role === r).sort((a, b) => (b.performance ?? 70) - (a.performance ?? 70)), want = target[r] ?? 0;
+    for (let i = have.length; i < want; i += 1) lacking.push(r);
+    surplus.push(...have.slice(want).map((x) => ({ id: x.id, performance: x.performance ?? 70 })));
+  }
+  surplus.sort((a, b) => b.performance - a.performance);
+  // 能改任的先改任（不花錢），剩下的缺額給新人
+  const moves = lacking.slice(0, surplus.length).map((role, i) => ({ id: surplus[i]!.id, role }));
+  const rest = lacking.slice(moves.length);
+  return { moves, hireRoles: Array.from({ length: hires }, (_, i) => rest[i] ?? (i % 2 ? "cashier" : "sales")) };
+}
 export type BottleneckId = "traffic" | "checkout" | "stock" | "staff";
 export interface FlowInput {
   arrivals: number; conversion: number; capacity: number;
