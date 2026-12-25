@@ -9,7 +9,9 @@ import { Crowd, type CrowdLook } from "./crowd";
 import { makeStaffHat } from "./staffHats";
 import { DESK_SHARE, HELP_SHARE } from "./gameplay";
 import { planRest, planWork, type Guest, type WorkStep } from "./staffWork";
-import { batchStatic, staticSolidMaterial } from "./staticBatch";
+import { LUX, luxSpec, type MatSpec } from "./luxPalette";
+import { applyLook, batchStatic, staticSolidMaterial } from "./staticBatch";
+import { buildTaipeiInterior, paintDaisy, paintDaisyCloth, paintMarble } from "./taipeiInterior";
 import { loadStaffModels, makeUniformPerson, pumpStaffModels, STAFF_HAIR_FEMALE, STAFF_HAIR_MALE, type StaffLook, type UniformPerson } from "./uniform";
 import { staffAppearance, type StaffAppearance } from "./gameplay";
 import { INTERACTABLES, MAP_SCALE, ZONES, zoneAt, type WeatherKind, type ZoneId } from "./data";
@@ -63,6 +65,8 @@ export interface SceneApi {
   // First-person view: rotateCamera turns the head (positive = look left),
   // pitchCamera tilts it (positive = look up).
   rotateCamera: (dYaw: number) => void;
+  /** 按住跑步：走得快一點，只影響玩家自己 */
+  setRun: (on: boolean) => void;
   pitchCamera: (dPitch: number) => void;
   // simulate：畫面被工作站蓋住但仍在營業，客人照常走動、排隊、結帳
   setPaused: (b: boolean, simulate?: boolean) => void;
@@ -109,7 +113,7 @@ export interface SceneApi {
 
 interface Collider {
   x1: number; x2: number; z1: number; z2: number;
-  off?: boolean; annex?: boolean; corridor?: boolean; closure?: boolean; campus?: boolean;
+  off?: boolean; lux?: boolean; annex?: boolean; corridor?: boolean; closure?: boolean; campus?: boolean;
 }
 interface Person {
   group: THREE.Group;
@@ -128,7 +132,8 @@ interface Person {
 export type TexKind =
   | "wood" | "fabric" | "marble" | "tile" | "rug" | "floral" | "stripe"
   | "cardboard" | "speckle" | "leather" | "grass" | "screen" | "weave"
-  | "plank" | "concrete" | "asphalt" | "panel";
+  | "plank" | "concrete" | "asphalt" | "panel"
+  | "daisy" | "luxmarble" | "luxscreen"; // 台北黑金內裝
 
 // GD 雛菊商標：白/粉花瓣＋黑花心（不使用任何真人肖像）
 function drawDaisy(ctx: CanvasRenderingContext2D, x: number, y: number, r: number,
@@ -282,7 +287,10 @@ function makeTexture(kind: TexKind, base: string, accent = "#ffffff"): THREE.Can
     }
     ctx.globalAlpha = 1;
   };
-  if (kind === "wood") {
+  if (kind === "daisy") paintDaisyCloth(ctx, S, base);
+  else if (kind === "luxmarble") paintMarble(ctx, S, base, accent);
+  else if (kind === "luxscreen") paintDaisy(ctx, S / 2, S / 2, S * 0.42, "#e9e2d4", "#1a1712");
+  else if (kind === "wood") {
     woodGrain(42, 0.55);
     for (let i = 0; i < 4; i++) {
       const x = rnd() * S, y = rnd() * S;
@@ -484,6 +492,7 @@ function mat(color: string, rough = 0.85, kind?: TexKind, accent?: string, repea
     } else {
       m = new THREE.MeshStandardMaterial({ color: new THREE.Color(color), roughness: rough, metalness: metal });
     }
+    m.userData.spec = { color, rough, kind, accent, repeat, metal } satisfies MatSpec;
     if (matCache.size < 1200) matCache.set(key, markShared(m));
   }
   return m;
@@ -1000,6 +1009,7 @@ function textTexture(lines: string[], bg: string, fg: string, w = 1024, h = 256,
   const tex = new THREE.CanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.anisotropy = 4;
+  tex.userData = { lines, bg, w, h, weight };
   return tex;
 }
 // Static signage is shared: the same department sign was previously drawn
@@ -1162,6 +1172,7 @@ export function createScene(canvas: HTMLCanvasElement, cb: SceneCallbacks): Scen
   let westClosureGroup: THREE.Group | null = null;
   let westClosureSign: THREE.Object3D | null = null;
   let isTaipeiBranch = true;
+  let routeSign: THREE.Mesh | null = null, welcomeSign: THREE.Mesh | null = null;
   const swingPivots: THREE.Group[] = [];
   const seesawPivots: THREE.Group[] = [];
   const driveCars: THREE.Group[] = [];
@@ -1249,6 +1260,7 @@ export function createScene(canvas: HTMLCanvasElement, cb: SceneCallbacks): Scen
       new THREE.MeshBasicMaterial({ map: tex, side: THREE.DoubleSide, transparent: bg === "transparent" }));
     m.position.set(x, y, z); m.rotation.y = ry;
     if (isRoot(parent)) m.scale.x = 1 / MAP_SCALE; // sign keeps real width, position spreads
+    m.userData.sign = { lines, bg, fg, hRatio };
     parent.add(m);
     return m;
   }
@@ -1474,6 +1486,19 @@ export function createScene(canvas: HTMLCanvasElement, cb: SceneCallbacks): Scen
   // Interior floor: light oak planks; zone rugs sit on top as showroom carpets.
   const floor = new THREE.Mesh(new THREE.PlaneGeometry(61.5, 45.5), mat("#f7f1e6", 0.3, "marble", "#ffffff", 10)); // 奶油大理石＋金紋
   floor.rotation.x = -Math.PI / 2; floor.position.y = 0.01; floor.receiveShadow = true;
+  // 台北店：黑色大理石，一片紋路約 9 公尺
+  let luxFloorTexture: THREE.Texture | null = null;
+  const luxFloor = (w: number, d: number) => {
+    if (!luxFloorTexture) {
+      const c = document.createElement("canvas"); c.width = c.height = 1024;
+      const ctx = canvasContext(c); if (ctx) paintMarble(ctx, 1024, "#121114", "#d8c39a");
+      luxFloorTexture = new THREE.CanvasTexture(c); luxFloorTexture.colorSpace = THREE.SRGBColorSpace;
+    }
+    const map = luxFloorTexture.clone(); map.wrapS = map.wrapT = THREE.RepeatWrapping; map.anisotropy = 8; map.repeat.set(w / 9, d / 9);
+    return new THREE.MeshLambertMaterial({ map, color: new THREE.Color(2.7, 2.6, 2.7) }); // 光澤由倒影負責，不另外算反光
+  };
+  const luxCarpet = new THREE.MeshLambertMaterial({ color: "#1a181b" });
+  floor.userData.lux = luxFloor(184.5, 136.5);
   world.add(floor);
   const zoneRugColors: Record<string, string> = {
     living: "#ffe4ef", bedroom: "#fff1f5", kitchen: "#fff7f0", kids: "#ffe4ef",
@@ -1488,6 +1513,7 @@ export function createScene(canvas: HTMLCanvasElement, cb: SceneCallbacks): Scen
     rug.rotation.x = -Math.PI / 2;
     rug.position.set((zn.x1 + zn.x2) / 2 / MAP_SCALE, 0.025, (zn.z1 + zn.z2) / 2 / MAP_SCALE);
     rug.receiveShadow = true;
+    rug.userData.lux = luxFloor(zn.x2 - zn.x1 - 2.6, zn.z2 - zn.z1 - 2.6);
     world.add(rug);
   }
   // polished concrete in warehouse / checkout / entrance
@@ -1498,6 +1524,7 @@ export function createScene(canvas: HTMLCanvasElement, cb: SceneCallbacks): Scen
     slab.rotation.x = -Math.PI / 2;
     slab.position.set((zn.x1 + zn.x2) / 2 / MAP_SCALE, 0.022, (zn.z1 + zn.z2) / 2 / MAP_SCALE);
     slab.receiveShadow = true;
+    slab.userData.lux = luxFloor(zn.x2 - zn.x1 - 0.2, zn.z2 - zn.z1 - 0.2);
     world.add(slab);
   }
   // blue route path with yellow arrows (one-way showroom route)
@@ -1517,6 +1544,7 @@ export function createScene(canvas: HTMLCanvasElement, cb: SceneCallbacks): Scen
     strip.rotation.z = Math.atan2(x2 - x1, z2 - z1) + Math.PI;
     strip.position.set((x1 + x2) / 2, 0.04, (z1 + z2) / 2);
     strip.receiveShadow = true;
+    strip.userData.lux = luxCarpet;
     world.add(strip);
     const arrows = Math.max(1, Math.floor(len / 4.5));
     for (let a = 0; a < arrows; a++) {
@@ -1636,6 +1664,7 @@ export function createScene(canvas: HTMLCanvasElement, cb: SceneCallbacks): Scen
     const rug = new THREE.Mesh(new THREE.CircleGeometry(2.6, 36), rugMat);
     rug.rotation.x = -Math.PI / 2;
     rug.position.set(-22.5, 0.07, 19.6); rug.scale.x = 1 / MAP_SCALE;
+    rug.userData.lux = new THREE.MeshStandardMaterial({ map: daisyTex("#38332d", "#c99a3f", "#17161a"), roughness: 0.95 });
     rug.receiveShadow = true;
     wallGroup.add(rug);
     const posterMats = [
@@ -1650,6 +1679,7 @@ export function createScene(canvas: HTMLCanvasElement, cb: SceneCallbacks): Scen
       const poster = new THREE.Mesh(new THREE.PlaneGeometry(1.55, 2.15), m);
       poster.position.set(-27.5 + i * 2.1, 2.6, 22.04); poster.rotation.y = Math.PI;
       poster.scale.x = 1 / MAP_SCALE;
+      poster.userData.lux = new THREE.MeshBasicMaterial({ map: daisyTex(i === 1 ? "#c99a3f" : "#f6efe0", i === 1 ? "#17161a" : "#c99a3f", "#17161a") });
       wallGroup.add(poster);
     });
   }
@@ -2196,7 +2226,7 @@ export function createScene(canvas: HTMLCanvasElement, cb: SceneCallbacks): Scen
   }
   plant(-18.4, 19.8, 1.2); plant(-27.9, 9.6, 1.05, "#f1ece1");
   bookcase(-18.6, 10.2, 0, 3.2, 1.8, WHITE, 3); // catalogues
-  sign(["歡迎光臨！", "沿藍色箭頭逛賣場"], YELLOW, BLUE, -29.95, 3.4, 14.5, 5.4, Math.PI / 2, 0.26);
+  welcomeSign = sign(["歡迎光臨！", "沿地上箭頭逛賣場"], YELLOW, BLUE, -29.95, 3.4, 14.5, 5.4, Math.PI / 2, 0.26);
   pendant(-22.5, 17.5, "globe", 1.7);
 
   // --- Living room vignette (sage wall, grey sofa, TV bench, POÄNG) ---
@@ -3252,7 +3282,7 @@ export function createScene(canvas: HTMLCanvasElement, cb: SceneCallbacks): Scen
     sign(["⑤ 餐廳樣品空間＋用餐區", "桌椅密集・排隊櫃檯・開車點餐外帶"], "#b45309", "#ffffff", -7.8, 3.55, 13.55, 7.4, Math.PI, 0.28);
 
     // ---- 樣品空間動線：編號招牌＋選物區 ----
-    sign(["樣品空間動線起點", "①客廳 → ②房間 → ③廚房 → ④廁所 → ⑤餐廳 → 各選物區"], BLUE, "#ffffff", -22.5, 3.6, 19.6, 8.6, 0, 0.3);
+    routeSign = sign(["樣品空間動線起點", "①客廳 → ②房間 → ③廚房 → ④廁所 → ⑤餐廳 → 各選物區"], BLUE, "#ffffff", -22.5, 3.6, 19.6, 8.6, 0, 0.3);
     const sampleSigns: [string, string, number, number, string][] = [
       ["① 客廳樣品空間", "沙發・電視櫃・茶几完整擺設", -20.5, 5.4, "#4d6b57"],
       ["② 房間樣品空間", "床組・衣櫃・梳妝台完整擺設", -20.5, -8.4, "#5b6b8c"],
@@ -4414,10 +4444,12 @@ export function createScene(canvas: HTMLCanvasElement, cb: SceneCallbacks): Scen
     runner.position.set(-22.5, 0.06, 18.6);
     runner.scale.x = 1 / MAP_SCALE;
     runner.receiveShadow = true;
+    runner.userData.lux = luxCarpet;
     wallGroup.add(runner);
     const runnerTrim = new THREE.Mesh(boxGeo(3.7, 0.04, 7.8), themeSecondaryMat);
     runnerTrim.position.set(-22.5, 0.045, 18.6);
     runnerTrim.scale.x = 1 / MAP_SCALE;
+    runnerTrim.userData.lux = mat(LUX.gold, 0.3, undefined, undefined, 1, 0.85);
     wallGroup.add(runnerTrim);
   }
   const branchSignMat = new THREE.MeshBasicMaterial({ map: textTexture(["台北店 TAIPEI", "台北明亮夜市風・雛菊花園・地標 台北101"], "#e11d48", "#ffffff", 1400, 380) });
@@ -5018,6 +5050,21 @@ export function createScene(canvas: HTMLCanvasElement, cb: SceneCallbacks): Scen
     { h: 19.6, sky: "#4a4e7a", sun: "#c7d2fe", sunI: 0.38, hemiI: 0.48, fillI: 0.2,  envI: 0.16, expo: 1.02 },
     { h: 21,   sky: "#101a33", sun: "#aebfff", sunI: 0.16, hemiI: 0.36, fillI: 0.16, envI: 0.12, expo: 1.0 },
   ];
+  // 台北店黑金夜景內裝（其他分店維持原樣）
+  const taipeiInterior = buildTaipeiInterior(renderer);
+  scene.add(taipeiInterior.solids, taipeiInterior.glows);
+  for (const c of taipeiInterior.colliders) colliders.push({ ...c, lux: true });
+  let luxMix = 0, luxStepped = -1;
+  const NIGHT_LIGHTS = nightLights.map((pl) => pl.position.toArray() as [number, number, number]);
+  const LUX_LIGHTS: [number, number, number][] = [[-70, 6.2, 53], [-55, 6.2, 34], [-20, 6.2, 44], [55, 6.2, 44], [-62, 6.2, -6], [30, 6.2, 0], [-10, 6.2, -44]];
+  let baseFov = 94, runBoost = 1;
+  function updateLuxMix() {
+    const { x, y: z } = playerPos, indoors = isTaipeiBranch && Math.abs(x) < 91 && z > -66.5;
+    luxMix = indoors ? THREE.MathUtils.clamp((70.5 - z) / 5, 0, 1) : 0;
+    const step = Math.round(luxMix * 24);
+    if (step !== luxStepped) { luxStepped = step; applyEnvironment(); camera.fov = baseFov - luxMix * 12; camera.updateProjectionMatrix(); }
+    taipeiInterior.setReflections(luxMix > 0.2 && quality !== "smooth");
+  }
   const tmpColorA = new THREE.Color();
   const tmpColorB = new THREE.Color();
   function applyEnvironment() {
@@ -5097,9 +5144,23 @@ export function createScene(canvas: HTMLCanvasElement, cb: SceneCallbacks): Scen
     // night: warm store lights + parking lamp glows (off in a blackout)
     const lampLevel = utility.powerOut ? 0 : night;
     for (const pl of nightLights) pl.intensity = lampLevel * 520;
+    taipeiInterior.setTime(THREE.MathUtils.smoothstep(hour, 16.8, 18.8), !utility.powerOut);
+    // 台北店內：陽光被天花板擋住，改由暖色燈光照明；走出店外慢慢換回天光
+    const inside = luxMix, on = utility.powerOut ? 0.25 : 1;
+    if (inside > 0) {
+      const to = (a: number, b: number) => a + (b - a) * inside;
+      sun.intensity = to(sun.intensity, 0.55 * on); sun.color.lerp(tmpColorB.set("#ffd9ac"), inside); sun.shadow.intensity = 1 - inside;
+      hemi.intensity = to(hemi.intensity, 0.85 * on); hemi.color.lerp(tmpColorB.set("#ffdcb8"), inside); hemi.groundColor.set("#cbb894").lerp(tmpColorB.set("#4a382c"), inside);
+      fill.intensity = to(fill.intensity, 0.35 * on); scene.environmentIntensity = to(envI, 0.9 * on);
+      renderer.toneMappingExposure = to(expo, 1.12);
+      fog.near = to(fog.near, 400); fog.far = to(fog.far, 1200);
+      for (const pl of nightLights) pl.intensity = to(pl.intensity, 42 * on);
+    } else { sun.shadow.intensity = 1; hemi.groundColor.set("#cbb894"); }
+    scene.environment = inside > 0.5 ? taipeiInterior.environment : environmentTexture;
+    nightLights.forEach((pl, i) => pl.position.set(...(inside > 0.5 ? LUX_LIGHTS : NIGHT_LIGHTS)[i]!));
     lampGlowMat.opacity = lampLevel * 0.85;
-    rain.visible = w === "rain";
-    snow.visible = w === "snow";
+    rain.visible = w === "rain" && luxMix < 0.5; // 台北店有天花板，雨雪不飄進店裡
+    snow.visible = w === "snow" && luxMix < 0.5;
     snowGroundMat.opacity = w === "snow" ? 0.88 : 0;
   }
   function applyUtility() { applyEnvironment(); }
@@ -6290,7 +6351,7 @@ export function createScene(canvas: HTMLCanvasElement, cb: SceneCallbacks): Scen
     camera.aspect = w / Math.max(1, h);
     // Wider FOV in portrait so the left/right view opens up on phones
     // without the heavy distortion of an ultra-wide lens.
-    camera.fov = camera.aspect < 1 ? 94 : 86;
+    baseFov = camera.aspect < 1 ? 94 : 86; camera.fov = baseFov - luxMix * 12;
     camera.updateProjectionMatrix();
   }
   resize();
@@ -7182,7 +7243,7 @@ export function createScene(canvas: HTMLCanvasElement, cb: SceneCallbacks): Scen
         const mag = Math.hypot(mx, my);
         movingNow = mag > 0.12 && poseTimer <= 0;
         if (movingNow) {
-          stepAcc += (cartActive ? 9.2 : 11.5) * dt;
+          stepAcc += (cartActive ? 9.2 : 11.5) * runBoost * dt;
           if (stepAcc >= 3.1) {
             stepAcc = 0;
             cb.onFootstep?.(playerPos.y > 22.4 * MAP_SCALE, cartActive);
@@ -7196,7 +7257,7 @@ export function createScene(canvas: HTMLCanvasElement, cb: SceneCallbacks): Scen
           const rx = -Math.cos(lookYaw), rz = Math.sin(lookYaw);
           const vx = rx * nx + fx * -ny;
           const vz = rz * nx + fz * -ny;
-          const speed = cartActive ? 9.2 : 11.5; // 2x map, brisker walk (cart a touch slower)
+          const speed = (cartActive ? 9.2 : 11.5) * runBoost; // 2x map, brisker walk (cart a touch slower)
           // Axis-separated substeps: move x, resolve, move z, resolve, in
           // slices smaller than the body radius. This slides smoothly along
           // walls/furniture and can never tunnel through a thin wall.
@@ -7548,7 +7609,7 @@ export function createScene(canvas: HTMLCanvasElement, cb: SceneCallbacks): Scen
         sun.position.set(playerPos.x + sunDir.x, sunDir.y, playerPos.y + sunDir.z);
         sun.target.position.set(playerPos.x, 0, playerPos.y);
         sun.target.updateMatrixWorld();
-        renderer.shadowMap.needsUpdate = true;
+        if (luxMix < 1) renderer.shadowMap.needsUpdate = true;
       }
       if (handsGroup.visible) {
         const pulse = Math.max(0, handsPulseUntil - performance.now()) / 300;
@@ -7571,6 +7632,7 @@ export function createScene(canvas: HTMLCanvasElement, cb: SceneCallbacks): Scen
         Math.cos(lookYaw) * Math.cos(lookPitch),
       );
       camera.lookAt(camTargetV.copy(camera.position).add(lookDirV));
+      updateLuxMix();
       updateCrowdLook(rawDt);
       renderer.render(scene, camera);
       frameErrorCount = 0;
@@ -7594,12 +7656,53 @@ export function createScene(canvas: HTMLCanvasElement, cb: SceneCallbacks): Scen
   markShared(staticSolidMaterial());
   const changing = new Set<THREE.Material>([themeAccentMat, themeSecondaryMat, ...(warehouseBeaconMat ? [warehouseBeaconMat] : [])]);
   {
+    // 台北店的第二套顏色：只標記主賣場裡的零件，總部、工廠、展示館與戶外不變
+    const skip = new Set<THREE.Object3D | null>([annexGroup, corridorGroup, closureGroup, hqGroup, hqInteriorGroup, logisticsGroup, factoryCampusGroup,
+      eastCorridorGroup, eastClosureGroup, westClosureGroup, emergencyGroup, waterSignGroup]);
+    const changingText = new Set<THREE.Object3D>(celebritySurfaces), luxText = new Map<string, THREE.MeshBasicMaterial>();
+    const size = new THREE.Vector3(), centre = new THREE.Vector3(), bounds = new THREE.Box3();
+    world.updateMatrixWorld(true);
+    const mark = (o: THREE.Object3D) => {
+      if (skip.has(o)) return;
+      for (const c of o.children) mark(c);
+      const mesh = o as THREE.Mesh, m = mesh.material as THREE.MeshStandardMaterial | undefined;
+      if (!mesh.isMesh || !m || mesh.userData.lux) return;
+      bounds.setFromObject(mesh, false).getCenter(centre); bounds.getSize(size);
+      if (Math.abs(centre.x) > 91.3 || centre.z < -67.3 || centre.z > 67.5) return;
+      const label = mesh.userData.sign as { lines: string[]; bg: string; fg: string; hRatio: number } | undefined;
+      if (label) {
+        const clear = label.bg === "transparent";
+        mesh.userData.lux = new THREE.MeshBasicMaterial({ map: signTexture(label.lines, clear ? label.bg : "#141317", "#e9c988", label.hRatio), side: THREE.DoubleSide, transparent: clear });
+        return;
+      }
+      const written = m instanceof THREE.MeshBasicMaterial && !changingText.has(mesh) ? m.map?.userData as { lines?: string[]; bg: string; w: number; h: number; weight: number } | undefined : undefined;
+      if (written?.lines) {
+        const clear = written.bg === "transparent", key = `${written.lines.join()}|${clear}|${written.w}|${written.h}`;
+        let lux = luxText.get(key);
+        if (!lux) luxText.set(key, lux = new THREE.MeshBasicMaterial({ map: textTexture(written.lines, clear ? "transparent" : "#141317", "#e9c988", Math.min(512, written.w), Math.round(written.h * Math.min(1, 512 / written.w)), written.weight), side: m.side, transparent: m.transparent }));
+        mesh.userData.lux = lux;
+        return;
+      }
+      const spec = m.userData.spec as MatSpec | undefined, to = spec && luxSpec(spec, Math.max(size.x, size.y, size.z));
+      if (to) mesh.userData.lux = mat(to.color, to.rough, to.kind as TexKind | undefined, to.accent, to.repeat, to.metal);
+    };
+    mark(world);
     const present = (list: (THREE.Object3D | null)[]) => new Set(list.filter((o): o is THREE.Object3D => o !== null));
     batchStatic(world, present([overheadGroup, wallGroup, annexGroup, corridorGroup, closureGroup, hqGroup, hqInteriorGroup, logisticsGroup,
       factoryCampusGroup, eastCorridorGroup, eastClosureGroup, westClosureGroup, emergencyGroup, waterSignGroup]),
     present([billboardAd, tvPromo, internetPromo, westClosureSign, demoTurntable, ...celebritySurfaces, ...swingPivots, ...seesawPivots,
       ...factoryBoxes, ...factoryCampusBoxes, ...driveCars]), changing);
   }
+  batchStatic(taipeiInterior.solids, new Set(), new Set(), changing);
+  function showTaipeiLook() {
+    applyLook(world, isTaipeiBranch);
+    // 入口的大動線牌在台北店縮小並掛高，不擋住主景
+    if (routeSign) { const k = isTaipeiBranch ? 0.42 : 1; routeSign.scale.set(k / MAP_SCALE, k, 1); routeSign.position.y = isTaipeiBranch ? 5.7 : 3.6; }
+    // 歡迎牌原本的位置變成落地窗，移到兩扇窗中間的牆上
+    welcomeSign?.position.set(isTaipeiBranch ? -30.12 : -29.95, isTaipeiBranch ? 5.4 : 3.4, isTaipeiBranch ? 12.55 : 14.5);
+    taipeiInterior.solids.visible = taipeiInterior.glows.visible = isTaipeiBranch; interiorThemeGroup.visible = !isTaipeiBranch;
+  }
+  showTaipeiLook();
   const batchThemed = () => { for (const g of [landmarkGroup, interiorThemeGroup]) batchStatic(g, new Set(), new Set(), changing); };
   batchThemed();
   camera.position.set(PLAYER_START.x, 1.62, PLAYER_START.z);
@@ -7608,6 +7711,7 @@ export function createScene(canvas: HTMLCanvasElement, cb: SceneCallbacks): Scen
   return {
     setMove(x, y) { joy.x = x; joy.y = y; },
     rotateCamera(dYaw) { lookYaw += dYaw; },
+    setRun(on) { runBoost = on ? 1.6 : 1; },
     pitchCamera(dPitch) { lookPitch = THREE.MathUtils.clamp(lookPitch + dPitch, -1.05, 1.05); },
     setPaused(b, simulate = false) { paused = b; simulateHidden = simulate; },
     setCheckout(lanes, seconds, cashiers) {
@@ -7851,6 +7955,7 @@ export function createScene(canvas: HTMLCanvasElement, cb: SceneCallbacks): Scen
       // 展示館＋工廠獨立棟只在台北創始店
       const wasTaipeiBranch = isTaipeiBranch;
       isTaipeiBranch = theme.branchId === "taipei";
+      if (wasTaipeiBranch !== isTaipeiBranch) showTaipeiLook();
       if (annexGroup) annexGroup.visible = isTaipeiBranch;
       if (corridorGroup) corridorGroup.visible = isTaipeiBranch;
       if (eastCorridorGroup) eastCorridorGroup.visible = false;
@@ -7865,6 +7970,7 @@ export function createScene(canvas: HTMLCanvasElement, cb: SceneCallbacks): Scen
         if (sealedColliders.has(c)) continue;
         if (c.annex || c.corridor || c.campus) c.off = !isTaipeiBranch;
         if (c.closure) c.off = isTaipeiBranch;
+        if (c.lux) c.off = !isTaipeiBranch;
       }
       if (!isTaipeiBranch) {
         for (const cust of customers) {
