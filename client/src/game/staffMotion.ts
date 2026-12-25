@@ -233,7 +233,7 @@ export function createStaffMotion(group: THREE.Object3D, body: THREE.Object3D, b
       const v = moved > 0.6 ? 0 : Math.min(6, moved / Math.max(dt, 0.001));
       speed += (v - speed) * Math.min(1, dt * 10);
       walk += (ease((speed - 0.12) / 0.5) - walk) * Math.min(1, dt * 9);
-      const natural = gait.speed, step = stride * clamp(Math.pow(Math.max(speed, 0.2) / natural, 0.5), 0.55, 1.2);
+      const natural = gait.speed, step = stride * clamp(Math.pow(Math.max(speed, 0.2) / natural, 0.5), 0.55, 1.3);
       phase = (phase + (moved > 0.6 ? 0 : moved) / (step * scale)) % 1;
 
       // 動作切換：從目前姿勢平順帶過去

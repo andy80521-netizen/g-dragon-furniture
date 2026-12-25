@@ -4,6 +4,7 @@ import {
   loadDayProgress, openCostMultiplier, panelLock, priceTraffic, PRICE_TICKET,
   branchDailyUnits, branchStockFactor, drainStock, loadStaffMode, saveStaffMode, LISTING, ISSUE_SHARES, issuePriceFactor, logisticsPlan, priceReversion, shareAnchor, companyCostScale, mediaCost, questReward, questTarget, renovationCost, starNeeds, branchStars, stockFactor,
   promoLift, rescueOptions, rollChallenge, saveDayProgress, seasonOf, staffAppearance, hqRepresentative, restNotice,
+  checkoutCapacity, helpLoss, HELP_SHARE, salesShort, servicePace,
 } from "./gameplay";
 import { ACTS, CARRY_ACTS, FEMALE_GAITS, footPath, gaitOf, MALE_GAITS, PoseWriter } from "./staffMotion";
 import { PROP_IDS } from "./staffProps";
@@ -32,13 +33,13 @@ test("人手不足時宣傳無效，滿編才完整", () => {
   expect(promoLift(6)).toBe(1); expect(promoLift(11)).toBeCloseTo(1.28);
 });
 test("瓶頸會依狀況切換，少賺比例等於真實成交差距", () => {
-  const base = { arrivals: 8, conversion: 0.8, capacity: 20, stockRatio: 1, conversionStocked: 0.8, conversionStaffed: 0.8 };
+  const base = { arrivals: 8, conversion: 0.8, capacity: 20, stockRatio: 1, conversionStocked: 0.8, salesPower: 9 };
   expect(findBottleneck(base).id).toBe("traffic");
   expect(findBottleneck({ ...base, arrivals: 30, capacity: 7 }).id).toBe("checkout");
   const stock = findBottleneck({ ...base, conversion: 0.75, stockRatio: 0.5 });
   expect(stock.id).toBe("stock"); expect(stock.loss).toBeCloseTo(1 - 0.75 / 0.8);
   expect(findBottleneck({ ...base, stockRatio: 0, conversionStocked: 0.9 }).loss).toBe(1);
-  expect(findBottleneck({ ...base, conversion: 0.6, conversionStocked: 0.6 }).id).toBe("staff");
+  expect(findBottleneck({ ...base, arrivals: 20, salesPower: 1, capacity: 40 }).id).toBe("staff");
   expect(findBottleneck({ ...base, arrivals: 30, capacity: 40 }).label).toContain("已滿");
   expect(checkoutFactor(0, 0.8, 7)).toBe(1);
 });
@@ -182,7 +183,7 @@ test("休息通知只說誰在休息、幾位、原崗位有沒有人", () => {
 
 const workContext = (turn: number, guests: Guest[] = [], rank = 0): WorkContext => ({
   rank, turn, here: { x: 0, z: 0 }, random: () => 0.5, guests, displays: [{ at: { x: 1, z: 1 }, look: { x: 1, z: 3 } }, { at: { x: 9, z: 1 }, look: { x: 9, z: 3 } }, { at: { x: 5, z: 5 }, look: { x: 5, z: 9 } }],
-  lane: (i) => ({ at: { x: i * 5, z: 0 }, look: { x: i * 5, z: 4 }, open: i < 3, waiting: turn % 2 === 0 }), diners: turn % 2 ? [{ x: 3, z: 3 }] : [], hqDepartment: 0,
+  lane: (i) => ({ at: { x: i * 5, z: 0 }, look: { x: i * 5, z: 4 }, open: i < 3, waiting: turn % 2 === 0 }), counterWaiting: turn % 4 === 1, diners: turn % 2 ? [{ x: 3, z: 3 }] : [], hqDepartment: 0,
 });
 test("每個部門真的會做到至少五種工作動作", () => {
   const roles = ["manager", "sales", "warehouse", "cashier", "assembly", "service", "cleaning", "security", "chef", "server", "driver", "designer", "developer", "production", "manufacturing", "tester",
@@ -190,7 +191,7 @@ test("每個部門真的會做到至少五種工作動作", () => {
   for (const role of roles) {
     const done = new Set<string>();
     for (let rank = 0; rank < 4; rank += 1) for (let turn = 0; turn < 24; turn += 1) {
-      const guests: Guest[] = turn % 3 ? [{ x: 4, z: 4, ref: {}, kind: role === "service" ? "queue" : "browse", left: 30 }] : [];
+      const guests: Guest[] = turn % 3 ? [{ x: 4, z: 4, ref: {}, kind: role === "service" ? "queue" : role === "sales" ? "help" : "browse", waited: 0 }] : [];
       const steps = planWork(role, workContext(turn, guests, rank));
       expect(steps.length).toBeGreaterThan(0);
       expect(Boolean(steps[0]!.at || steps[0]!.guest || role === "manager" || role === "sales")).toBe(true);
@@ -202,12 +203,16 @@ test("每個部門真的會做到至少五種工作動作", () => {
   expect(new Set(Array.from({ length: 12 }, (_, i) => planRest(i, i)[0]!.act)).size).toBeGreaterThanOrEqual(4);
 });
 test("有客人時，銷售員會去服務客人", () => {
-  const guest: Guest = { x: 6, z: 2, ref: {}, kind: "browse", left: 20 };
+  const guest: Guest = { x: 6, z: 2, ref: {}, kind: "help", waited: 5 };
   const steps = planWork("sales", workContext(1, [guest]));
   expect(steps.every((s) => s.guest === guest)).toBe(true);
   expect(steps[0]!.act).toBe("bow");
-  // 客人快走了、趕不過去時不白跑一趟
-  expect(planWork("sales", workContext(1, [{ ...guest, left: 1 }])).some((s) => s.guest)).toBe(false);
+  // 等很久的客人排在稍近的人前面；自己逛的客人不需要接待
+  const old: Guest = { ...guest, x: 14, waited: 50, ref: {} };
+  expect(planWork("sales", workContext(1, [guest, old]))[0]!.guest).toBe(old);
+  expect(planWork("sales", workContext(1, [{ ...guest, kind: "browse" }])).some((s) => s.guest)).toBe(false);
+  // 客服櫃台有人在等時，任何一位客服都會去處理
+  expect(planWork("service", workContext(1, [{ ...guest, kind: "desk" }])).every((s) => s.guest)).toBe(true);
 });
 test("所有動作都算得出姿勢，用到的工具也都有", () => {
   const w = new PoseWriter();
@@ -227,4 +232,12 @@ test("男女各三種走路方式，踩地的腳不會滑", () => {
   expect(a - b).toBeCloseTo(1.2 * 0.15, 5); expect(y).toBeCloseTo(0.07, 5); expect(tilt).toBeCloseTo(0, 5);
   // 週期頭尾相接，不會跳一下
   expect(footPath(0.9999, 1.2, 0.07, 1)[0]).toBeCloseTo(footPath(0, 1.2, 0.07, 1)[0], 2);
+});
+
+test("沒有店員就不能往下走：結帳與接待都看實際在崗的人", () => {
+  expect(checkoutCapacity(0, 0)).toBe(0); expect(checkoutCapacity(1, 0)).toBe(8); expect(checkoutCapacity(0, 2)).toBe(4); expect(checkoutCapacity(3, 1)).toBe(16);
+  expect(helpLoss(20, 0)).toBeCloseTo(HELP_SHARE); expect(helpLoss(20, 9)).toBe(0); expect(helpLoss(0, 0)).toBe(0);
+  expect(helpLoss(20, 1)).toBeGreaterThan(helpLoss(20, 2));
+  const short = salesShort(20, 1); expect(short).toBeGreaterThan(0); expect(helpLoss(20, 1 + short)).toBeCloseTo(0, 1);
+  expect(salesShort(5, 3)).toBe(0); expect(servicePace(70)).toBeCloseTo(1); expect(servicePace(95)).toBeGreaterThan(servicePace(60));
 });

@@ -7,7 +7,8 @@ import * as THREE from "three";
 import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
 import { Crowd, type CrowdLook } from "./crowd";
 import { makeStaffHat } from "./staffHats";
-import { planRest, planWork, reachableGuest, type Guest, type WorkStep } from "./staffWork";
+import { DESK_SHARE, HELP_SHARE } from "./gameplay";
+import { planRest, planWork, type Guest, type WorkStep } from "./staffWork";
 import { batchStatic, staticSolidMaterial } from "./staticBatch";
 import { loadStaffModels, makeUniformPerson, pumpStaffModels, STAFF_HAIR_FEMALE, STAFF_HAIR_MALE, type StaffLook, type UniformPerson } from "./uniform";
 import { staffAppearance, type StaffAppearance } from "./gameplay";
@@ -20,9 +21,11 @@ export interface SceneCallbacks {
   /** 回傳進店時的售價定位，結帳時照這個價格算 */
   onCustomerEnter: () => number;
   // 逛完後決定要不要買；要買的人才去排隊，輪到時才結帳
-  wantsToBuy: () => "buy" | "no" | "soldout";
+  /** helped：銷售員介紹過的客人比較會買 */
+  wantsToBuy: (helped: boolean) => "buy" | "no" | "soldout";
   requestSale: (priceTier: number) => SaleResult;
-  onCustomerGaveUp: () => void;
+  /** 客人等不到誰而離開 */
+  onCustomerGaveUp: (reason: "sales" | "checkout" | "service") => void;
   onTrashCleaned?: () => void;
   onCustomerNear?: (near: boolean) => void;
   onThiefCaught?: () => void;
@@ -63,15 +66,16 @@ export interface SceneApi {
   pitchCamera: (dPitch: number) => void;
   // simulate：畫面被工作站蓋住但仍在營業，客人照常走動、排隊、結帳
   setPaused: (b: boolean, simulate?: boolean) => void;
-  setCheckout: (openLanes: number, secondsPerCustomer: number) => void;
+  /** cashierLanes：前幾條線要有收銀員站定才會結帳，其餘是自助結帳機；0 條線＝沒人能結帳 */
+  setCheckout: (openLanes: number, secondsPerCustomer: number, cashierLanes: number) => void;
   clearCustomers: () => void;
   /** 打烊前停止進客，讓店裡的人把東西買完 */
   setDoorsOpen: (open: boolean) => void;
   /** 打烊：已在排隊的人結完帳，其餘離開；回傳還在逛的人數 */
   closeStore: () => number;
-  getCrowd: () => { inStore: number; queueing: number; openLanes: number };
+  getCrowd: () => { inStore: number; queueing: number; openLanes: number; waitingSales: number; waitingDesk: number };
   setFootfall: (perMinute: number) => void;
-  setStaff: (list: { id: number; zone: ZoneId; mode: StaffMode; role?: string; key?: string; name?: string }[]) => void;
+  setStaff: (list: { id: number; zone: ZoneId; mode: StaffMode; role?: string; key?: string; name?: string; pace?: number }[]) => void;
   setPlayerMode: (mode: "manager" | "customer") => void;
   setPlayerRole: (role: string | null) => void;
   addTrash: () => void;
@@ -5277,7 +5281,7 @@ export function createScene(canvas: HTMLCanvasElement, cb: SceneCallbacks): Scen
   let returnPos: THREE.Vector2 | null = null;
 
   interface StaffNpc { person: Person; mode: StaffMode; zone: ZoneId; target: THREE.Vector2; path: THREE.Vector2[]; id: number; role: string; key: string; female: boolean;
-    steps: WorkStep[]; step: WorkStep | null; settled: boolean; doing: number; turn: number; travel: number; held: number; seated: boolean; expecting: boolean; pile: TrashPile | null }
+    steps: WorkStep[]; step: WorkStep | null; settled: boolean; doing: number; turn: number; travel: number; held: number; seated: boolean; expecting: boolean; pace: number; lane: number; pile: TrashPile | null }
   const STAFF_POOL = 54; // branch representatives (up to 36 rendered; roster unlimited) + factory 10 + 8 HQ department heads
   const staffNpcs: StaffNpc[] = [];
   void loadStaffModels(async () => {
@@ -5301,7 +5305,7 @@ export function createScene(canvas: HTMLCanvasElement, cb: SceneCallbacks): Scen
     p.group.visible = false;
     scene.add(p.group);
     staffNpcs.push({ person: p, mode: "off", zone: "entrance", target: new THREE.Vector2(0, 0), path: [], id: i, role: "", key: "", female,
-      steps: [], step: null, settled: false, doing: 0, turn: i, travel: 0, held: 0, seated: false, expecting: false, pile: null });
+      steps: [], step: null, settled: false, doing: 0, turn: i, travel: 0, held: 0, seated: false, expecting: false, pace: 1, lane: -1, pile: null });
   }
   // Plan a staff route with A* (short hops stay direct inside findPath)
   function setStaffTarget(npc: StaffNpc, target: THREE.Vector2) {
@@ -5323,7 +5327,10 @@ export function createScene(canvas: HTMLCanvasElement, cb: SceneCallbacks): Scen
   interface Customer {
     person: Person;
     path: THREE.Vector2[];
-    state: "walk" | "browse" | "try" | "queue" | "leave";
+    state: "walk" | "browse" | "try" | "help" | "queue" | "desk" | "leave"; // help＝停下來等銷售員，desk＝在客服櫃台等
+    needs: boolean;      // 需要銷售員介紹才會決定買不買
+    helped: boolean;
+    asked: number;       // 已經等店員幾秒
     wait: number;
     lane: number;        // personal lane offset so shoppers don't stack up
     tryId?: string;
@@ -5365,31 +5372,49 @@ export function createScene(canvas: HTMLCanvasElement, cb: SceneCallbacks): Scen
     "marketShelf", "cornerSofa", "rocking", "vanity", "gamingChair", "designer"].includes(it.id));
   const working = (npc: StaffNpc) => staffNpcs.filter((n) => n.mode === npc.mode && (npc.mode === "rest" || n.role === npc.role));
   const guestSpot = (c: Customer) => (c.state === "walk" ? { x: c.dest.x, z: c.dest.y } : { x: c.person.group.position.x, z: c.person.group.position.z });
-  /** 還沒有店員服務的客人，以及他們大概還會待多久 */
+  /** 還沒有店員服務的客人。需要介紹的客人在試用、看商品時就可以先招呼 */
   function openGuests(): Guest[] {
     const guests: Guest[] = [];
     for (const c of customers) {
       if (hostOf.has(c) || c.mystery) continue;
-      const at = guestSpot(c), pos = c.person.group.position;
-      if (c.state === "browse" || c.state === "try") guests.push({ ...at, kind: "browse", ref: c, left: c.wait });
-      else if (c.state === "walk" && c.lastIn) guests.push({ ...at, kind: "coming", ref: c, left: Math.hypot(at.x - pos.x, at.z - pos.z) / 4.7 + 5 });
-      else if (c.state === "queue" && c.arrived) guests.push({ ...at, kind: "queue", ref: c, left: 60 });
+      const pos = c.person.group.position, at = { x: pos.x, z: pos.z, ref: c, waited: c.asked };
+      if (c.state === "help" || ((c.state === "browse" || c.state === "try") && c.needs && !c.helped && c.browsesLeft === 0)) guests.push({ ...at, kind: "help" });
+      else if (c.state === "walk" && c.lastIn && c.needs && !c.helped && c.browsesLeft === 0 && Math.hypot(c.dest.x - pos.x, c.dest.y - pos.z) < 40)
+        guests.push({ kind: "help", ref: c, waited: 0, x: c.dest.x, z: c.dest.y }); // 快走到展示品了，先過去迎接
+      else if ((c.state === "browse" && c.wait > 3) || (c.state === "try" && c.wait > 4)) guests.push({ ...at, kind: "browse" });
+      else if (c.state === "queue" && c.arrived) guests.push({ ...at, kind: "queue" });
+      else if (c.state === "desk" && c.arrived) guests.push({ ...at, kind: "desk" });
     }
     return guests;
   }
-  let guestCheck = 0;
   function planFor(npc: StaffNpc): WorkStep[] {
     const mates = working(npc), rank = Math.max(0, mates.indexOf(npc)), here = npc.person.group.position;
     if (npc.mode === "rest") return planRest(rank, npc.turn);
     const guests = openGuests();
     return planWork(npc.role, {
-      rank, turn: npc.turn, here: { x: here.x, z: here.z }, random: Math.random, guests,
+      rank: npc.role === "cashier" ? Math.max(0, npc.lane) : rank, turn: npc.turn, here: { x: here.x, z: here.z }, random: Math.random, guests,
       displays: DISPLAYS.filter((it) => !tryOccupied.has(it.id)).map((it) => ({ at: { x: it.x, z: it.z }, look: { x: it.x + (it.spot.x - it.x) * 3, z: it.z + (it.spot.z - it.z) * 3 } })),
       lane: (i) => ({ at: { x: laneX(i % 6), z: 33.3 }, look: { x: laneX(i % 6), z: 38 }, open: i < openLanes, waiting: laneBusy(i) }),
+      counterWaiting: patronWaiting(),
       diners: patrons.filter((pt) => pt.state === "eat").map((pt) => ({ x: pt.person.group.position.x, z: pt.person.group.position.z })),
       hqDepartment: npc.role.startsWith("hq") ? Number(npc.role.slice(2)) : 0,
     });
   }
+  /** 餐廳櫃台第一位客人正在等人點餐 */
+  const patronWaiting = () => patrons.some((pt) => pt.state === "order" || (pt.state === "queue" && pt.slot === 0));
+  const posted = (role: string, act: string) => staffNpcs.some((n) => n.role === role && n.mode === "work" && n.settled && n.step?.act === act);
+  /** 收銀員固定站同一條線；只有人數變少、自己那條線要關時才換位置 */
+  function assignLanes() {
+    const cashiers = staffNpcs.filter((n) => n.role === "cashier" && n.mode === "work"), used = new Set<number>();
+    for (const n of cashiers) if (n.lane >= 0 && n.lane < cashiers.length && !used.has(n.lane)) used.add(n.lane); else n.lane = -1;
+    for (const n of cashiers) if (n.lane < 0) { let li = 0; while (used.has(li)) li += 1; n.lane = li; used.add(li); resetWork(n); }
+  }
+  /** 這條收銀線現在有人（或自助機）能結帳嗎 */
+  const laneStaffed = (li: number) => {
+    if (li >= cashierLanes) return li < openLanes;
+    const cashier = staffNpcs.find((n) => n.role === "cashier" && n.mode === "work" && n.lane === li);
+    return cashier !== undefined && cashier.settled && Math.abs(cashier.person.group.position.x - laneX(li)) < 1.6;
+  };
   const laneBusy = (i: number) => i < openLanes && customers.some((c) => c.laneIdx === i && c.arrived);
   /** 站到客人旁邊：找一個沒有被家具擋住、離自己最近的位置 */
   function besideGuest(npc: StaffNpc, g: { x: number; z: number }): THREE.Vector2 {
@@ -5410,15 +5435,15 @@ export function createScene(canvas: HTMLCanvasElement, cb: SceneCallbacks): Scen
     npc.doing = step.seconds * (0.85 + Math.random() * 0.3); npc.seated = false; npc.expecting = false; npc.travel = 0; npc.settled = !step.at && !step.guest;
     if (step.guest) {
       const c = step.guest.ref as Customer;
-      if (hostOf.get(c) === npc) npc.settled = true; else { hostOf.set(c, npc); setStaffTarget(npc, besideGuest(npc, step.guest)); }
+      if (hostOf.get(c) === npc) npc.settled = true; else { hostOf.set(c, npc); setStaffTarget(npc, step.at ? new THREE.Vector2(step.at.x, step.at.z) : besideGuest(npc, step.guest)); }
     } else if (step.at) setStaffTarget(npc, new THREE.Vector2(step.at.x, step.at.z));
   }
   const guestGone = (step: WorkStep) => {
     const c = step.guest!.ref as Customer;
     if (!customers.includes(c)) return true;
-    if (step.guest!.kind === "queue") return c.state !== "queue";
+    if (step.guest!.kind === "queue" || step.guest!.kind === "desk") return c.state !== step.guest!.kind;
     const g = guestSpot(c);
-    return !["walk", "browse", "try"].includes(c.state) || Math.hypot(g.x - step.guest!.x, g.z - step.guest!.z) > 2.8;
+    return !["walk", "browse", "try", "help"].includes(c.state) || Math.hypot(g.x - step.guest!.x, g.z - step.guest!.z) > 2.8;
   };
   /** 客人還在走過來：先站著等，走近了才開始招呼 */
   const expecting = (step: WorkStep, pos: THREE.Vector3) => {
@@ -5441,12 +5466,17 @@ export function createScene(canvas: HTMLCanvasElement, cb: SceneCallbacks): Scen
       const seat = step.act === "sit" || step.act === "sitPhone";
       const left = Math.hypot(pos.x - npc.target.x, pos.z - npc.target.y), own = person.uniform?.gait().speed ?? 1.7;
       const unseen = Math.min(Math.hypot(pos.x - playerPos.x, pos.z - playerPos.y), Math.hypot(npc.target.x - playerPos.x, npc.target.y - playerPos.y)) > 55 || !personVisibleAt(pos.x, pos.z);
+      // 有客人在等時快步走；看不到的路程用同樣的速度計時，數據不會因玩家站哪裡而不同
+      const speed = step.guest ? Math.max(2.9, own * 1.5) : own * (left > 14 ? 1.3 : 1.04);
       npc.travel += dt;
       if (unseen) {
-        if (npc.travel < Math.min(20, left / 4)) return;
+        if (npc.travel < (left * 1.12) / speed) return;
         pos.set(npc.target.x, 0, npc.target.y); npc.settled = true;
       } else if (left > (seat ? 1.9 : 0.95) || npc.path.length > 1) {
-        if (followStaffPath(npc, own * (step.guest ? 1.4 : left > 14 ? 1.3 : 1.04), dt) && left > 0.95 && npc.travel > 1) npc.settled = true;
+        if (followStaffPath(npc, speed, dt) && left > 0.95 && npc.travel > 1) {
+          if (step.at && left < 5 && !insideCollider(npc.target.x, npc.target.y, 0.3)) { pos.x = npc.target.x; pos.z = npc.target.y; } // 只差幾步被擋住：直接站到崗位，不能空著
+          npc.settled = true;
+        }
         if (npc.travel > 90) npc.settled = true;
         return;
       } else {
@@ -5467,13 +5497,19 @@ export function createScene(canvas: HTMLCanvasElement, cb: SceneCallbacks): Scen
     }
     npc.expecting = expecting(step, pos);
     if (npc.expecting) return;
-    npc.doing -= dt;
+    npc.doing -= dt * npc.pace;
     // 客人來結帳時，收銀員放下手邊的雜事
-    if (npc.role === "cashier" && npc.mode === "work" && !["checkoutScan", "bagging", "payment", "handover"].includes(step.act) && npc.doing > 0.4 && laneBusy(Math.max(0, working(npc).indexOf(npc)))) npc.doing = 0.4;
-    // 有客人靠近時，銷售員放下整理的工作去招呼（每格最多看一位銷售員）
-    if (npc.role === "sales" && npc.mode === "work" && !step.guest && frameCount > guestCheck) {
-      guestCheck = frameCount + 12;
-      if (reachableGuest(openGuests(), { x: pos.x, z: pos.z })) { npc.steps = []; npc.doing = 0; }
+    if (npc.role === "cashier" && npc.mode === "work" && !["checkoutScan", "bagging", "payment", "handover"].includes(step.act) && npc.doing > 0.4 && laneBusy(npc.lane)) npc.doing = 0.4;
+    // 有客人在等時，放下手邊的雜事去服務
+    if (!step.guest && npc.mode === "work" && npc.doing > 0 && (npc.role === "sales" || npc.role === "service")) {
+      const kind = npc.role === "sales" ? "help" : "desk";
+      if (openGuests().some((g) => g.kind === kind)) { npc.steps = []; npc.doing = 0; }
+    }
+    if (npc.role === "server" && npc.mode === "work" && step.act !== "takeOrder" && !npc.steps.length && patronWaiting()) npc.doing = Math.min(npc.doing, 0.5);
+    // 整套服務做完，客人才會往下走
+    if (npc.doing <= 0 && step.guest && !npc.steps.length) {
+      const c = step.guest.ref as Customer;
+      if ((npc.role === "sales" && step.guest.kind === "help") || (npc.role === "service" && step.guest.kind === "desk")) c.helped = true;
     }
     if (npc.doing <= 0) nextStep(npc);
   }
@@ -5498,7 +5534,8 @@ export function createScene(canvas: HTMLCanvasElement, cb: SceneCallbacks): Scen
   const QUEUE_GAP = 1.9;
   const QUEUE_MAX = 11; // 每條線最多排幾人，再長客人看一眼就走
   const laneX = (li: number) => (18.6 + li * 1.8) * MAP_SCALE;
-  let openLanes = 1;
+  let openLanes = 1;     // 顧客能排的線；沒有人能結帳時仍留一條，客人會排著等
+  let cashierLanes = 1;  // 前幾條線由收銀員結帳，其餘是自助結帳機
   let serviceSeconds = 2;
   let queueOrder = 0;
   let doorsOpen = true;
@@ -5941,6 +5978,7 @@ export function createScene(canvas: HTMLCanvasElement, cb: SceneCallbacks): Scen
   function removeCustomer(i: number) {
     const c = customers[i]!;
     if (c.tryId) tryOccupied.delete(c.tryId);
+    hostOf.delete(c);
     setDetailed(c, false);
     removeAndDispose(c.person.group);
     customers.splice(i, 1);
@@ -6040,11 +6078,12 @@ export function createScene(canvas: HTMLCanvasElement, cb: SceneCallbacks): Scen
     });
     return laneMaxCache[li] ?? 1;
   };
+  const laneLength = (li: number, except?: Customer) => customers.reduce((n, o) => n + Number(o !== except && o.laneIdx === li), 0);
   function joinQueue(c: Customer): boolean {
-    let best = 0, bestLen = Infinity;
+    let best = 0, bestLen = Infinity, bestCost = Infinity;
     for (let li = 0; li < openLanes; li++) {
-      const len = customers.filter((o) => o !== c && o.laneIdx === li).length;
-      if (len < laneMax(li) && len < bestLen) { best = li; bestLen = len; }
+      const len = laneLength(li, c), cost = len + (laneStaffed(li) ? 0 : 3); // 沒人站的收銀台，客人比較不想排
+      if (len < laneMax(li) && cost < bestCost) { best = li; bestLen = len; bestCost = cost; }
     }
     if (!Number.isFinite(bestLen)) return false;
     c.laneIdx = best;
@@ -6055,10 +6094,18 @@ export function createScene(canvas: HTMLCanvasElement, cb: SceneCallbacks): Scen
     c.path = routeTo(c, laneX(best), CHECKOUT_FRONT_Z + bestLen * QUEUE_GAP);
     return true;
   }
-  function giveUp(c: Customer) {
-    cb.onCustomerGaveUp();
-    nearText(c, "排太久，先走了", "#b91c1c");
+  function giveUp(c: Customer, reason: "sales" | "checkout" | "service" = "checkout") {
+    cb.onCustomerGaveUp(reason);
+    nearText(c, reason === "sales" ? "沒人來介紹，先走了" : reason === "service" ? "櫃台沒人，不等了" : "排太久，先走了", "#b91c1c");
     leaveStore(c);
+  }
+  /** 結完帳還有事要辦：到客服櫃台前排隊 */
+  function goToDesk(c: Customer) {
+    const ahead = customers.filter((o) => o.state === "desk").length;
+    c.laneIdx = -1; c.arrived = false; c.travel = 0; c.helped = false; c.asked = 0;
+    c.state = "desk";
+    c.dest.set(79.5 + ((ahead % 3) - 1) * 1.7, 55 + Math.floor(ahead / 3) * 1.7);
+    c.path = routeTo(c, c.dest.x, c.dest.y);
   }
   function spawnCustomer(mystery = false) {
     if (customers.length >= MAX_CUSTOMERS) {
@@ -6121,7 +6168,7 @@ export function createScene(canvas: HTMLCanvasElement, cb: SceneCallbacks): Scen
     customers.push({
       person: p, path, state: "walk", wait: 0, lane,
       tryId: dest.tryId, tryPose: dest.tryPose, trySpot: dest.trySpot, tryName: dest.tryName,
-      browsesLeft: Math.random() < 0.55 ? 1 : 0, mystery, opts, dress,
+      browsesLeft: Math.random() < 0.55 ? 1 : 0, needs: !mystery && Math.random() < HELP_SHARE, helped: false, asked: 0, mystery, opts, dress,
       look: { shirt: opts.shirt, pants: opts.pants, skin: opts.skin ?? "#f2c49b", hair: opts.hair ?? "#3b2a20",
         longHair: opts.hairStyle === 2, skirt: opts.skirt === true },
       light: { body: p.body, legL: p.legL, legR: p.legR, armL: p.armL, armR: p.armR },
@@ -6660,7 +6707,8 @@ export function createScene(canvas: HTMLCanvasElement, cb: SceneCallbacks): Scen
             c.path = routeTo(c, dest.x, dest.z);
             c.state = "walk";
           } else {
-            const wish = c.mystery ? "buy" : cb.wantsToBuy();
+            if (c.needs && !c.helped) { c.state = "help"; c.asked = 0; continue; } // 停下來等銷售員
+            const wish = c.mystery ? "buy" : cb.wantsToBuy(c.helped);
             if (wish === "soldout") nearText(c, "想買的賣完了…", "#b91c1c");
             if (wish !== "buy") leaveStore(c); // 只逛不買，或想買的缺貨
             else if (!joinQueue(c)) giveUp(c);
@@ -6695,9 +6743,16 @@ export function createScene(canvas: HTMLCanvasElement, cb: SceneCallbacks): Scen
         c.waited += dt;
         if (index > 0) {
           if (c.waited > c.patience) giveUp(c);
+          // 旁邊有人結帳的線明顯比較短：換過去排（已經等的時間照算）
+          else if (index >= queue.length - 1 && Math.random() < dt * 0.7) {
+            const mine = laneStaffed(c.laneIdx) ? index : index + 3;
+            for (let li = 0; li < openLanes; li++) if (li !== c.laneIdx && laneStaffed(li) && laneLength(li) + 1 < mine) { joinQueue(c); break; }
+          }
           continue;
         }
-        // 排到第一位：依收銀線的結帳速度處理
+        // 排到第一位：要有收銀員站在收銀台（或自助結帳機）才會開始結帳，否則繼續等
+        if (!laneStaffed(c.laneIdx)) { if (c.waited > c.patience) giveUp(c); continue; }
+        c.waited = Math.min(c.waited, c.patience - 5); // 已經輪到了，不會結到一半走掉
         if (c.wait < 0) {
           c.travel += dt;
           if (off < 2.2) { c.wait = Math.max(0.4, serviceSeconds - 0.5); c.travel = 0; }
@@ -6712,12 +6767,91 @@ export function createScene(canvas: HTMLCanvasElement, cb: SceneCallbacks): Scen
             c.bag = true;
             if (c.detailed) addShoppingBag(c.person.body);
           }
-          leaveStore(c);
+          if (sale.converted && !c.mystery && doorsOpen && Math.random() < DESK_SHARE) goToDesk(c);
+          else leaveStore(c);
         }
+      } else if (c.state === "help" || (c.state === "desk" && c.arrived)) {
+        // 沒有店員處理就停在這裡等，等太久才離開
+        animatePerson(c.person, dt, false);
+        const host = hostOf.get(c), desk = c.state === "desk";
+        if (c.helped) {
+          if (desk) { nearText(c, "辦好了，謝謝"); leaveStore(c); } else { c.state = "browse"; c.wait = 0.3; }
+          continue;
+        }
+        if (host?.settled) { face(c.person, host.person.group.position.x, host.person.group.position.z, dt); continue; }
+        if (desk) face(c.person, c.person.group.position.x, 0, dt);
+        c.asked += dt;
+        if (c.asked > c.patience + (host ? 25 : 0)) giveUp(c, desk ? "service" : "sales"); // 店員已經在路上就多等一下
+      } else if (c.state === "desk") {
+        c.travel += dt;
+        const target = c.path[0], pos = c.person.group.position;
+        if (Math.hypot(pos.x - c.dest.x, pos.z - c.dest.y) < 1.2) { c.path = []; c.arrived = true; c.asked = 0; }
+        else if (c.travel > 60) leaveStore(c); // 走不到櫃台
+        else if (!target) c.path = routeTo(c, c.dest.x, c.dest.y);
+        else if (moveToward(c.person, target, 4.7, dt, true, () => { c.path = routeTo(c, c.dest.x, c.dest.y); })) c.path.shift();
+        placeCart(c);
       }
     }
   }
   // 畫面再慢，客人也照真實時間行動：慢的時候一次多算幾小步。
+  /** 店員和客人用同樣的時間推進；畫面慢或玩家在做職位任務時，服務也照常進行 */
+  function stepStaff(seconds: number) {
+    const total = Math.min(1.2, seconds), steps = Math.max(1, Math.ceil(total / 0.05));
+    for (let i = 0; i < steps; i++) updateStaff(total / steps);
+  }
+  function updateStaff(dt: number) {
+    for (const npc of staffNpcs) {
+      if (npc.mode === "off") { npc.person.group.visible = false; continue; }
+      // Distance culling (movement still updates): HQ heads are not
+      // drawn from the mall, mall/factory staff not from the HQ office.
+      npc.person.group.visible = personVisibleAt(
+        npc.person.group.position.x, npc.person.group.position.z);
+      // 警衛追捕扒手：值班警衛自動衝向逃跑的扒手攔截
+      if (npc.role === "security" && npc.mode === "work" && incident?.type === "thief" && incident.thiefState === "fleeing") {
+        const thiefPos = incident.a.group.position;
+        const chaseTarget = new THREE.Vector2(thiefPos.x, thiefPos.z);
+        moveToward(npc.person, chaseTarget, incident.guardBoost ? 7.6 : 6.2, dt);
+        npc.step = null; npc.steps = []; npc.settled = false;
+        const d = Math.hypot(npc.person.group.position.x - thiefPos.x, npc.person.group.position.z - thiefPos.z);
+        if (d < 0.95) {
+          incident.thiefState = "caught";
+          floatText("警衛攔截成功！", thiefPos.x, thiefPos.z, "#1e3a5f");
+          if (!incident.notified) { incident.notified = true; cb.onThiefCaught?.(); }
+        }
+        continue;
+      }
+      // 打掃人員主動前往清理客人亂丟的垃圾：每人負責一堆，不會全擠在同一處
+      if (npc.role === "cleaning" && npc.mode === "work" && trashPiles.length > 0) {
+        if (npc.pile && !trashPiles.includes(npc.pile)) npc.pile = null;
+        if (!npc.pile) {
+          const here = npc.person.group.position, open = trashPiles.filter((t) => !staffNpcs.some((n) => n !== npc && n.pile === t));
+          const pile = open.sort((a, b) => Math.hypot(a.x - here.x, a.z - here.z) - Math.hypot(b.x - here.x, b.z - here.z))[0];
+          if (pile) { resetWork(npc); npc.pile = pile; npc.doing = 1.7; npc.travel = 0; setStaffTarget(npc, new THREE.Vector2(pile.x, pile.z)); }
+        }
+        const pile = npc.pile;
+        if (pile) {
+          const pos = npc.person.group.position;
+          if (!npc.settled) {
+            const unseen = Math.hypot(pos.x - playerPos.x, pos.z - playerPos.y) > 55;
+            npc.travel += dt;
+            if (Math.hypot(pos.x - pile.x, pos.z - pile.z) < 1.05 || followStaffPath(npc, unseen ? 6 : 3.1, dt) || npc.travel > 60) npc.settled = true;
+          } else {
+            face(npc.person, pile.x, pile.z, dt);
+            npc.doing -= dt;
+            if (npc.doing <= 0) {
+              removeAndDispose(pile.group);
+              trashPiles.splice(trashPiles.indexOf(pile), 1);
+              floatText("清理完成", pile.x, pile.z, "#0e7490");
+              cb.onTrashCleaned?.();
+              resetWork(npc);
+            }
+          }
+          continue;
+        }
+      } else npc.pile = null;
+      workStaff(npc, dt);
+    }
+  }
   function stepCustomers(seconds: number) {
     const total = Math.min(1.2, seconds);
     const steps = Math.max(1, Math.ceil(total / 0.05));
@@ -6802,7 +6936,7 @@ export function createScene(canvas: HTMLCanvasElement, cb: SceneCallbacks): Scen
     rest: ["休息一下補充體力", "喝杯茶再上工", "等等換我值班"],
   };
   const bubbleTexCache = new Map<string, THREE.CanvasTexture>();
-  function bubbleTexture(kind: "customer" | "staff", text: string): THREE.CanvasTexture {
+  function bubbleTexture(kind: "customer" | "staff" | "wait", text: string): THREE.CanvasTexture {
     const key = `${kind}|${text}`;
     const hit = bubbleTexCache.get(key);
     if (hit) return hit;
@@ -6814,8 +6948,8 @@ export function createScene(canvas: HTMLCanvasElement, cb: SceneCallbacks): Scen
       if (bubbleTexCache.size < 300) bubbleTexCache.set(key, markShared(fallback));
       return fallback;
     }
-    const accent = kind === "staff" ? "#17171c" : "#d97706";
-    ctx.fillStyle = kind === "staff" ? "rgba(255,248,214,0.96)" : "rgba(255,255,255,0.96)";
+    const accent = kind === "staff" ? "#17171c" : kind === "wait" ? "#b91c1c" : "#d97706";
+    ctx.fillStyle = kind === "wait" ? "rgba(255,226,120,0.97)" : kind === "staff" ? "rgba(255,248,214,0.96)" : "rgba(255,255,255,0.96)";
     ctx.strokeStyle = accent; ctx.lineWidth = 6;
     const r = 34, bw = w - 16, bh = h - 42;
     ctx.beginPath();
@@ -6849,6 +6983,37 @@ export function createScene(canvas: HTMLCanvasElement, cb: SceneCallbacks): Scen
     scene.add(sprite);
     bubblePool.push(sprite);
   }
+  // 在等店員的客人頭上顯示等誰、等了多久
+  const waitTags = Array.from({ length: 10 }, () => {
+    const sprite = new THREE.Sprite(new THREE.SpriteMaterial({ transparent: true, depthTest: true, depthWrite: false }));
+    sprite.visible = false; sprite.renderOrder = 11; sprite.scale.set(2, 2 * (168 / 512), 1);
+    scene.add(sprite);
+    return sprite;
+  });
+  let tagTimer = 0, tagged: { person: Person; text: string; y: number }[] = [];
+  function updateWaitTags(dt: number) {
+    tagTimer -= dt;
+    if (tagTimer <= 0) {
+      tagTimer = 0.3;
+      const list: typeof tagged = [], label = (who: string, t: number) => `等${who} ${Math.floor(t / 10) * 10} 秒`;
+      for (const c of customers) {
+        if (c.state === "help" && !hostOf.get(c)?.settled) list.push({ person: c.person, text: label("店員", c.asked), y: 2.75 });
+        else if (c.state === "desk" && c.arrived && !hostOf.get(c)?.settled) list.push({ person: c.person, text: label("客服", c.asked), y: 2.75 });
+        else if (c.state === "queue" && c.arrived && !laneStaffed(c.laneIdx)) list.push({ person: c.person, text: label("收銀", c.waited), y: 2.75 });
+      }
+      for (const pt of patrons) if (pt.state === "queue" && pt.slot === 0 && !posted("server", "takeOrder")) list.push({ person: pt.person, text: "等服務員點餐", y: 2.75 });
+      const far = (x: { person: Person }) => Math.hypot(x.person.group.position.x - playerPos.x, x.person.group.position.z - playerPos.y);
+      tagged = list.filter((x) => x.person.group.visible && far(x) < 60).sort((a, b) => far(a) - far(b)).slice(0, waitTags.length);
+    }
+    waitTags.forEach((sprite, i) => {
+      const t = tagged[i];
+      sprite.visible = t !== undefined && t.person.group.visible && t.person.group.parent !== null;
+      if (!t || !sprite.visible) return;
+      const map = bubbleTexture("wait", t.text), m = sprite.material as THREE.SpriteMaterial;
+      if (m.map !== map) { m.map = map; m.needsUpdate = true; }
+      sprite.position.set(t.person.group.position.x, t.y, t.person.group.position.z);
+    });
+  }
   let bubbleTimer = 0.6;
   const pickLine = (lines: string[]) => lines[Math.floor(Math.random() * lines.length)] ?? lines[0]!;
   function spawnSpeechBubble() {
@@ -6861,7 +7026,7 @@ export function createScene(canvas: HTMLCanvasElement, cb: SceneCallbacks): Scen
     const near = (person: Person) =>
       Math.hypot(person.group.position.x - playerPos.x, person.group.position.z - playerPos.y) < 44;
     for (const c of customers) {
-      if (!c.person.group.visible || speakingPeople.has(c.person) || !near(c.person)) continue;
+      if (!c.person.group.visible || c.state === "help" || c.state === "desk" || speakingPeople.has(c.person) || !near(c.person)) continue;
       const celeb = celebrityAdState;
       const line = celeb && Math.random() < 0.22
         ? `${celeb.name}代言這款耶！`
@@ -6935,7 +7100,7 @@ export function createScene(canvas: HTMLCanvasElement, cb: SceneCallbacks): Scen
     // 體驗職位時畫面被工作站蓋住，但店照常營業：客人繼續走動與結帳。
     if (paused && simulateHidden) {
       if (frameCount % 4 === 0) {
-        try { stepCustomers((now - simLast) / 1000); separatePeople(); } catch { /* 下一格再試 */ }
+        try { const gone = (now - simLast) / 1000; stepCustomers(gone); stepStaff(gone); separatePeople(); } catch { /* 下一格再試 */ }
         simLast = now;
       }
     } else simLast = now;
@@ -7008,6 +7173,7 @@ export function createScene(canvas: HTMLCanvasElement, cb: SceneCallbacks): Scen
       if (!paused) {
         elapsed += dt;
         updateSpeechBubbles(dt);
+        updateWaitTags(dt);
         let mx = joy.x, my = joy.y;
         if (keys.has("a") || keys.has("arrowleft")) mx -= 1;
         if (keys.has("d") || keys.has("arrowright")) mx += 1;
@@ -7148,7 +7314,8 @@ export function createScene(canvas: HTMLCanvasElement, cb: SceneCallbacks): Scen
                 person.group.rotation.y = 0; // face the counter
                 patron.state = "queue";
                 if (patron.slot === 0) {
-                  patron.wait -= dt;
+                  // 要有服務員在櫃台才點得了餐
+                  if (posted("server", "takeOrder")) patron.wait -= dt;
                   if (patron.wait <= 0 && !restaurantClosed) {
                     patron.state = "order";
                     patron.wait = 2.2;
@@ -7158,7 +7325,7 @@ export function createScene(canvas: HTMLCanvasElement, cb: SceneCallbacks): Scen
             } else if (patron.state === "order") {
               animatePerson(person, dt, false);
               (person.armR.parent as THREE.Group).rotation.x = -0.9 + Math.sin(elapsed * 5) * 0.2;
-              patron.wait -= dt;
+              if (staffNpcs.some((n) => n.role === "chef" && n.mode === "work")) patron.wait -= dt; // 沒有廚師就出不了餐
               if (patron.wait <= 0) {
                 patron.tray.visible = true;
                 patron.state = "toTable";
@@ -7287,61 +7454,10 @@ export function createScene(canvas: HTMLCanvasElement, cb: SceneCallbacks): Scen
           if (nearCust !== customerNear) { customerNear = nearCust; cb.onCustomerNear?.(nearCust); }
         }
         pumpStaffModels();
-        const staffDt = Math.min(0.1, rawDt); // 畫面慢時店員不能比客人慢太多，否則永遠趕不上客人
+        stepStaff(rawDt);
         for (const npc of staffNpcs) {
-          if (npc.mode === "off") { npc.person.group.visible = false; continue; }
-          // Distance culling (movement still updates): HQ heads are not
-          // drawn from the mall, mall/factory staff not from the HQ office.
-          npc.person.group.visible = personVisibleAt(
-            npc.person.group.position.x, npc.person.group.position.z);
           npc.person.uniform?.setDetail(Math.hypot(npc.person.group.position.x - playerPos.x, npc.person.group.position.z - playerPos.y));
-          // 警衛追捕扒手：值班警衛自動衝向逃跑的扒手攔截
-          if (npc.role === "security" && npc.mode === "work" && incident?.type === "thief" && incident.thiefState === "fleeing") {
-            const thiefPos = incident.a.group.position;
-            const chaseTarget = new THREE.Vector2(thiefPos.x, thiefPos.z);
-            moveToward(npc.person, chaseTarget, incident.guardBoost ? 7.6 : 6.2, dt);
-            npc.step = null; npc.steps = []; npc.settled = false;
-            const d = Math.hypot(npc.person.group.position.x - thiefPos.x, npc.person.group.position.z - thiefPos.z);
-            if (d < 0.95) {
-              incident.thiefState = "caught";
-              floatText("警衛攔截成功！", thiefPos.x, thiefPos.z, "#1e3a5f");
-              if (!incident.notified) { incident.notified = true; cb.onThiefCaught?.(); }
-            }
-            poseStaff(npc, dt);
-            continue;
-          }
-          // 打掃人員主動前往清理客人亂丟的垃圾：每人負責一堆，不會全擠在同一處
-          if (npc.role === "cleaning" && npc.mode === "work" && trashPiles.length > 0) {
-            if (npc.pile && !trashPiles.includes(npc.pile)) npc.pile = null;
-            if (!npc.pile) {
-              const here = npc.person.group.position, open = trashPiles.filter((t) => !staffNpcs.some((n) => n !== npc && n.pile === t));
-              const pile = open.sort((a, b) => Math.hypot(a.x - here.x, a.z - here.z) - Math.hypot(b.x - here.x, b.z - here.z))[0];
-              if (pile) { resetWork(npc); npc.pile = pile; npc.doing = 1.7; npc.travel = 0; setStaffTarget(npc, new THREE.Vector2(pile.x, pile.z)); }
-            }
-            const pile = npc.pile;
-            if (pile) {
-              const pos = npc.person.group.position;
-              if (!npc.settled) {
-                const unseen = Math.hypot(pos.x - playerPos.x, pos.z - playerPos.y) > 55;
-                npc.travel += dt;
-                if (Math.hypot(pos.x - pile.x, pos.z - pile.z) < 1.05 || followStaffPath(npc, unseen ? 6 : 3.1, dt) || npc.travel > 60) npc.settled = true;
-              } else {
-                face(npc.person, pile.x, pile.z, dt);
-                npc.doing -= dt;
-                if (npc.doing <= 0) {
-                  removeAndDispose(pile.group);
-                  trashPiles.splice(trashPiles.indexOf(pile), 1);
-                  floatText("清理完成", pile.x, pile.z, "#0e7490");
-                  cb.onTrashCleaned?.();
-                  resetWork(npc);
-                }
-              }
-              poseStaff(npc, dt);
-              continue;
-            }
-          } else npc.pile = null;
-          workStaff(npc, staffDt);
-          poseStaff(npc, staffDt);
+          poseStaff(npc, dt);
         }
 
         if (frameCount % 2 === 0) separatePeople();
@@ -7494,15 +7610,20 @@ export function createScene(canvas: HTMLCanvasElement, cb: SceneCallbacks): Scen
     rotateCamera(dYaw) { lookYaw += dYaw; },
     pitchCamera(dPitch) { lookPitch = THREE.MathUtils.clamp(lookPitch + dPitch, -1.05, 1.05); },
     setPaused(b, simulate = false) { paused = b; simulateHidden = simulate; },
-    setCheckout(lanes, seconds) { openLanes = Math.max(1, Math.min(6, Math.trunc(lanes))); serviceSeconds = seconds; },
+    setCheckout(lanes, seconds, cashiers) {
+      openLanes = Math.max(1, Math.min(6, Math.trunc(lanes))); serviceSeconds = seconds;
+      cashierLanes = lanes < 1 ? 1 : Math.min(openLanes, Math.trunc(cashiers));
+    },
     setDoorsOpen(open) { doorsOpen = open; },
     closeStore() {
-      for (const c of customers) if (c.arrived) { cb.requestSale(c.priceTier); c.arrived = false; c.laneIdx = -1; c.state = "leave"; c.path = []; }
+      for (const c of customers) if (c.arrived && c.laneIdx >= 0 && laneStaffed(c.laneIdx)) { cb.requestSale(c.priceTier); c.arrived = false; c.laneIdx = -1; c.state = "leave"; c.path = []; }
       return customers.filter((c) => c.state !== "leave").length;
     },
     clearCustomers() { while (customers.length) removeCustomer(customers.length - 1); },
     getCrowd() {
-      return { inStore: customers.length, queueing: customers.filter((c) => c.arrived).length, openLanes };
+      return { inStore: customers.length, queueing: customers.filter((c) => c.laneIdx >= 0 && c.arrived).length, openLanes,
+        waitingSales: customers.filter((c) => c.state === "help" && !hostOf.get(c)?.settled).length,
+        waitingDesk: customers.filter((c) => c.state === "desk" && c.arrived && !hostOf.get(c)?.settled).length };
     },
     setFootfall(perMinute) { footfallPerMinute = perMinute; },
     setStaff(list) {
@@ -7520,20 +7641,25 @@ export function createScene(canvas: HTMLCanvasElement, cb: SceneCallbacks): Scen
         p.npc = npc; p.fresh = true;
       }
       for (const npc of free) if (npc.mode !== "off") { npc.mode = "off"; resetWork(npc); }
+      // 先把所有人的職位與班別設好，再分配收銀線與工作，換班時才不會排到同一個位置
+      const ready: [StaffNpc, boolean][] = [];
       for (const { item, npc, fresh } of pairs) {
         if (!npc) continue;
         const roleChanged = npc.role !== (item.role ?? npc.role);
         const changed = npc.mode !== item.mode || npc.zone !== item.zone || roleChanged;
-        npc.mode = item.mode; npc.zone = item.zone; npc.role = item.role ?? npc.role;
+        npc.mode = item.mode; npc.zone = item.zone; npc.role = item.role ?? npc.role; npc.pace = item.pace ?? 1;
         if (roleChanged) setPersonRole(npc.person, npc.role);
         if (changed && item.mode !== "off") {
           // 新上場的人直接在崗位上；換班、去休息的人走過去
           resetWork(npc);
-          if (fresh || !npc.person.group.visible) {
-            nextStep(npc);
-            npc.person.group.position.set(npc.target.x, 0, npc.target.y); npc.path = []; npc.settled = true;
-          }
+          ready.push([npc, fresh || !npc.person.group.visible]);
         }
+      }
+      for (const n of staffNpcs) if (n.role !== "cashier" || n.mode !== "work") n.lane = -1;
+      assignLanes();
+      for (const [npc, place] of ready) if (place) {
+        nextStep(npc);
+        npc.person.group.position.set(npc.target.x, 0, npc.target.y); npc.path = []; npc.settled = true;
       }
     },
     setTaskTarget(pos) {

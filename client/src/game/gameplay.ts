@@ -47,9 +47,28 @@ export function localPromoCost(potentialWithoutPromo: number): number {
 export const GROUP_HIRE_FEE = 1500;
 
 // ---------------------------------------------------------------- 結帳能力
-/** 每分鐘可完成的結帳人數 */
+/** 每分鐘可完成的結帳人數。沒有收銀員也沒有自助結帳機時，沒人能結帳 */
 export function checkoutCapacity(cashiersOnDuty: number, selfCheckoutLevel: number): number {
-  return 5 + cashiersOnDuty * 3 + selfCheckoutLevel * 2;
+  return (cashiersOnDuty > 0 ? 5 : 0) + cashiersOnDuty * 3 + selfCheckoutLevel * 2;
+}
+
+// ---------------------------------------------------------------- 店員接待
+/** 需要銷售員介紹才會決定買不買的客人比例；其餘自己逛 */
+export const HELP_SHARE = 0.6;
+/** 結完帳還要到客服櫃台辦事（退換貨、送貨）的客人比例 */
+export const DESK_SHARE = 0.08;
+/** 一位銷售員每分鐘大約能接待幾位（含走過去的時間，由實際運行量得） */
+export const SALES_PER_MIN = 4;
+/** 能力越好，服務越快：70 分為標準 */
+export const servicePace = (skill: number): number => clamp(0.75 + skill / 280, 0.75, 1.15);
+/** 等不到銷售員而離開的客人，占全部進店客人的比例 */
+export function helpLoss(arrivals: number, salesPower: number): number {
+  const need = arrivals * HELP_SHARE;
+  return need > 0 ? HELP_SHARE * (1 - Math.min(1, (salesPower * SALES_PER_MIN) / need)) : 0;
+}
+/** 要接得住所有需要介紹的客人，還差幾位銷售員 */
+export function salesShort(arrivals: number, salesPower: number): number {
+  return Math.max(0, Math.ceil((arrivals * HELP_SHARE) / SALES_PER_MIN - salesPower - 0.05));
 }
 /** 要結帳的人超過結帳能力時，成交機率依比例下降 */
 export function checkoutFactor(arrivals: number, conversion: number, capacity: number): number {
@@ -62,16 +81,18 @@ export const MAX_ARRIVALS = 30;
 export type BottleneckId = "traffic" | "checkout" | "stock" | "staff";
 export interface FlowInput {
   arrivals: number; conversion: number; capacity: number;
-  /** 庫存補滿／人手補足時的成交率，用來算真正少賺多少 */
-  conversionStocked: number; conversionStaffed: number;
+  /** 庫存補滿時的成交率，用來算真正少賺多少 */
+  conversionStocked: number;
+  /** 值班銷售員的接待能力（一位標準能力＝1） */
+  salesPower: number;
   /** 客人想買的東西裡，有貨的比例（依熱賣程度加權） */
   stockRatio: number;
 }
 export function bottleneckLosses(input: FlowInput): { checkout: number; stock: number; staff: number } {
   return {
-    checkout: 1 - checkoutFactor(input.arrivals, input.conversion, input.capacity),
+    checkout: 1 - checkoutFactor(input.arrivals * (1 - helpLoss(input.arrivals, input.salesPower)), input.conversion, input.capacity),
     stock: input.stockRatio <= 0 ? 1 : clamp(1 - input.conversion / Math.max(0.1, input.conversionStocked), 0, 1),
-    staff: clamp(1 - input.conversion / Math.max(0.1, input.conversionStaffed), 0, 1),
+    staff: helpLoss(input.arrivals, input.salesPower),
   };
 }
 export interface Bottleneck { id: BottleneckId; loss: number; label: string; detail: string }
@@ -83,8 +104,8 @@ export function findBottleneck(input: FlowInput): Bottleneck {
       detail: `想結帳的客人比結帳能力多，照目前人手，約 ${pct(checkoutLoss)} 會等不到結帳而離開。` },
     { id: "stock", loss: stockLoss, label: "商品缺貨",
       detail: `客人想買的東西有 ${pct(1 - input.stockRatio)} 賣完了，遇到缺貨的客人約六成會直接離開。` },
-    { id: "staff", loss: staffLoss, label: "人手不足",
-      detail: `現場接待人手不夠，成交約少 ${pct(staffLoss)}。` },
+    { id: "staff", loss: staffLoss, label: "缺銷售員",
+      detail: `每分鐘約 ${(input.arrivals * HELP_SHARE).toFixed(1)} 位客人需要介紹，目前的銷售員接不完，約 ${pct(staffLoss)} 的客人會等不到而離開。建議再加 ${salesShort(input.arrivals, input.salesPower)} 位銷售員。` },
   ];
   const worst = list.sort((a, b) => b.loss - a.loss)[0]!;
   if (worst.loss >= 0.03) return worst;
@@ -314,10 +335,11 @@ export interface TodayStats {
   stay: Record<string, number>; // 今天在各分店待了幾個遊戲分鐘
   soldOut: number; // 想買的東西賣完而離開的客人
   traffic: number; // 今天的客流倍率（趕緊急訂單時會變少）
+  lostBy: { sales: number; checkout: number; service: number }; // 流失的客人在等誰
   worked: string[]; // 今天已上班、後來停職或改成備用的人（薪水照付）
 }
 export const emptyToday = (): TodayStats =>
-  ({ customers: 0, sales: 0, converted: 0, cash: 0, lost: 0, jobs: {}, solved: [], promoCost: 0, stay: {}, soldOut: 0, traffic: 1, worked: [] });
+  ({ customers: 0, sales: 0, converted: 0, cash: 0, lost: 0, jobs: {}, solved: [], promoCost: 0, stay: {}, soldOut: 0, traffic: 1, lostBy: { sales: 0, checkout: 0, service: 0 }, worked: [] });
 
 export interface DayStamp { day: number; totalSales: number; totalCustomers: number; pendingProfit: number }
 const dayKey = (slot: string) => `gdragon-furniture-day-v1:${slot}`;
@@ -357,6 +379,7 @@ export function loadDayProgress(slot: string, stamp: DayStamp): { clock: number;
     lost: Math.max(0, Math.trunc(num(t.lost))), jobs,
     promoCost: Math.max(0, num(t.promoCost)), stay: counts(t.stay),
     soldOut: Math.max(0, Math.trunc(num(t.soldOut))), traffic: clamp(num(t.traffic, 1), 0.3, 1),
+    lostBy: { sales: counts(t.lostBy).sales ?? 0, checkout: counts(t.lostBy).checkout ?? 0, service: counts(t.lostBy).service ?? 0 },
     worked: Array.isArray(t.worked) ? t.worked.filter((x): x is string => typeof x === "string").slice(0, 6000) : [],
     solved: Array.isArray(t.solved) ? ids.filter((id) => (t.solved as unknown[]).includes(id)) : [],
   } };

@@ -42,7 +42,7 @@ import {
 import {
   CHALLENGE_LABEL, LIMITS, addWeekCash, confirmDayProgress, weekCash, MAX_ARRIVALS, clearLimits, restockTarget, useLimit as takeLimit, FESTIVAL_TRAFFIC, GROUP_HIRE_FEE, ONSITE_GROWTH, PRICE_LABELS, PRICE_TICKET,
   bottleneckLosses, bestBranchPrice, branchPriceFactor, branchStars, brandQuality, challengeProgress,
-  checkoutCapacity, checkoutFactor, effectiveGrowth, emptyToday, findBottleneck, jobRewardScale, ISSUE_SHARES, LISTING, mediaCost, NEWS_SHARE_SCALE,
+  checkoutCapacity, checkoutFactor, HELP_SHARE, helpLoss, salesShort, servicePace, effectiveGrowth, emptyToday, findBottleneck, jobRewardScale, ISSUE_SHARES, LISTING, mediaCost, NEWS_SHARE_SCALE,
   NIGHT_RESTOCK, branchDailyUnits, branchStockFactor, drainStock, loadStaffMode, saveStaffMode, STAFF_MODE_TEXT, LOGISTICS_LABEL, LOGISTICS_LOW_STOCK, logisticsPlan, issuePriceFactor, priceReversion, type LogisticsMode, questReward, questTarget, renovationCost, RESCUE, starNeeds, stockFactor,
   loadChallenge, loadDayProgress, localPromoCost,
   openCostMultiplier, panelLock, priceTraffic, promoLift, promoStaffFit, repeatFactor, rescueOptions,
@@ -62,6 +62,8 @@ type Panel = "menu" | "notices" | "overview" | "dashboard" | "products" | "staff
 // Sunny 與 Hu 各自獨立的存檔格，分開測試、互不覆蓋。開始畫面選好存檔格
 // 之後，之後所有自動／手動存檔都只寫進選定的那一格。
 type SaveSlot = "sunny" | "hu";
+/** 客人要靠這些職位處理才能往下走 */
+const FRONT_POSTS = new Set<RoleId>(["sales", "cashier", "service", "server", "chef"]);
 const SAVE_SLOTS: SaveSlot[] = ["sunny", "hu"];
 const SLOT_LABEL: Record<SaveSlot, string> = { sunny: "Sunny", hu: "Hu" };
 
@@ -1635,7 +1637,13 @@ export function App() {
     const postKey = staffPostKey(st);
     const postMatesOnDuty = g.staff.filter((x) =>
       x.id !== st.id && staffPostKey(x) === postKey &&
-      shiftOnDuty(x.shift, hour) && !restingRef.current.has(x.id));
+      shiftOnDuty(x.shift, hour) && !restingRef.current.has(x.id) && coveringRestId(x.id) === undefined);
+    // 客人要靠這些崗位才能往下走：同時最多三分之一的人休息，其餘排隊輪流
+    if (FRONT_POSTS.has(st.role) && postMatesOnDuty.length > 0) {
+      const away = g.staff.filter((x) => staffPostKey(x) === postKey && shiftOnDuty(x.shift, hour) && restingRef.current.has(x.id)).length;
+      if (away >= Math.max(1, Math.floor((postMatesOnDuty.length + 1 + away) / 3)))
+        return { ok: false, reason: "cover", message: `${postLabelOf(st)}已有 ${away} 人在休息，等他們回來再輪到 ${st.name}。` };
+    }
     let cover: Staff | null = null;
     if (postMatesOnDuty.length === 0) {
       // 崗位只有本人：找同地點同事代班留守（總部限同部門，部門
@@ -1644,8 +1652,13 @@ export function App() {
         .filter((x) => x.id !== st.id && x.branchId === st.branchId &&
           (st.branchId !== "taipei-hq" || x.dept === st.dept) &&
           shiftOnDuty(x.shift, hour) && !restingRef.current.has(x.id) &&
-          coveringRestId(x.id) === undefined)
+          coveringRestId(x.id) === undefined &&
+          // 銷售與收銀不調去代別人的班；其他前線的人只代前線，自己崗位只剩他一人時也不能走
+          x.role !== "sales" && x.role !== "cashier" &&
+          (!FRONT_POSTS.has(x.role) || FRONT_POSTS.has(st.role) && g.staff.some((y) => y.id !== x.id && staffPostKey(y) === staffPostKey(x) &&
+            shiftOnDuty(y.shift, hour) && !restingRef.current.has(y.id) && coveringRestId(y.id) === undefined)))
         .sort((a, b) =>
+          Number(FRONT_POSTS.has(a.role)) - Number(FRONT_POSTS.has(b.role)) ||
           Number(b.zone === st.zone) - Number(a.zone === st.zone) ||
           b.energy - a.energy ||
           (a.workedSinceBreak ?? 0) - (b.workedSinceBreak ?? 0))[0] ?? null;
@@ -1692,6 +1705,11 @@ export function App() {
   // 宣傳／代言／口碑／災害／公司品牌），營運部數據規劃師用它找出
   // 「店內客人流量減少原因」並記錄在每日營運報告與儀表板。
   // footfall() 本身的數值與舊公式完全相同。
+  /** 這個人現在實際站哪個職位：代班時算在休息者的崗位 */
+  const postRole = useCallback((st: Staff): RoleId => {
+    const restId = st.branchId === "taipei-hq" ? undefined : coveringRestId(st.id);
+    return (restId !== undefined && gameRef.current.staff.find((x) => x.id === restId)?.role) || st.role;
+  }, [coveringRestId]);
   const footfallBreakdown = useCallback(() => {
     const g = gameRef.current;
     const up = g.upgrades;
@@ -1791,15 +1809,20 @@ export function App() {
     const conversionAt = (cover: number, stocked: number) => stockFactor(stocked) * Math.min(0.92,
       0.52 + cover * 0.22 + (g.upgrades.showroom ?? 0) * 0.035 +
       g.satisfaction / 600 - utilityPenalty);
-    const conversion = conversionAt(coverage, stockRatio);
-    const cashiers = g.staff.filter((st) =>
-      st.branchId === g.branchId && st.shift === period && st.role === "cashier").length;
+    // 有銷售員介紹過的客人比較會買；自己逛的客人成交率略低
+    const helpedCover = 1.25, selfCover = 1;
+    const mean = (stocked: number) => conversionAt(helpedCover, stocked) * HELP_SHARE + conversionAt(selfCover, stocked) * (1 - HELP_SHARE);
+    const conversion = mean(stockRatio);
+    // 代班的人算在代班的職位；正在休息的人不算
+    const doing = (role: RoleId) => onDutyStaff.filter((st) => postRole(st) === role);
+    const cashiers = doing("cashier").length;
+    const sellers = doing("sales"), salesPower = sellers.reduce((a, st) => a + servicePace(st.skill ?? 70), 0);
     const capacity = checkoutCapacity(cashiers, g.upgrades.selfcheckout ?? 0);
-    const checkout = checkoutFactor(value, conversion, capacity);
-    const flowInput = { arrivals: value, conversion, capacity, stockRatio,
-      conversionStocked: conversionAt(coverage, 1), conversionStaffed: conversionAt(Math.max(coverage, 1.1), stockRatio) };
+    const checkout = checkoutFactor(value * (1 - helpLoss(value, salesPower)), conversion, capacity);
+    const flowInput = { arrivals: value, conversion, capacity, stockRatio, conversionStocked: mean(1), salesPower };
     return {
-      cashiers, capacity, checkout, period,
+      cashiers, capacity, checkout, period, sellers: sellers.length, salesPower, helpLost: helpLoss(value, salesPower),
+      buyRate: (helped: boolean) => ({ all: conversionAt(helped ? helpedCover : selfCover, 1), now: conversionAt(helped ? helpedCover : selfCover, stockRatio) }),
       losses: bottleneckLosses(flowInput), bottleneck: findBottleneck(flowInput),
       value, base, baseParts, factors, mult, activeStars,
       priceLevel: hereSetting?.price ?? 1, localPromoOn: Boolean(hereSetting?.promo),
@@ -2079,7 +2102,7 @@ export function App() {
       (st) => st.role === roleId && shiftOnDuty(st.shift, hour) && !restingRef.current.has(st.id));
   }, [localStaff]);
 
-  const staffModes = useCallback((): { id: number; zone: ZoneId; mode: StaffMode; role: string; key: string; name: string }[] => {
+  const staffModes = useCallback((): { id: number; zone: ZoneId; mode: StaffMode; role: string; key: string; name: string; pace?: number }[] => {
     const hour = clockRef.current / 60;
     // Scene pool slots are sequential (54 NPCs). Branch rosters are
     // unlimited, so the visited branch renders at most 36 representative
@@ -2096,6 +2119,7 @@ export function App() {
     const ranked = [...branchStaff].sort((a, c) =>
       Number(shiftOnDuty(c.shift, hour) || restingRef.current.has(c.id))
       - Number(shiftOnDuty(a.shift, hour) || restingRef.current.has(a.id))
+      || Number(FRONT_POSTS.has(postRole(c))) - Number(FRONT_POSTS.has(postRole(a)))   // 客人要靠這些人才能往下走，優先出現
       || (c.performance ?? 70) - (a.performance ?? 70));
     const representatives: Staff[] = [];
     const seenPost = new Set<string>();
@@ -2117,14 +2141,18 @@ export function App() {
       const dept = s.branchId === "taipei-hq" ? HQ_DEPARTMENTS.findIndex((d) => d.name === s.dept) : -1;
       return dept < 0 || !shiftOnDuty(s.shift, hour) ? s : hqRepresentative(dept, hqPresent.filter((x) => x.dept === s.dept), s);
     });
+    // 銷售員太多、畫面排不下時，場上的人加快，接待能力仍等於全部值班人數
+    const selling = (list: Staff[]) => list.filter((x) => postRole(x) === "sales" && shiftOnDuty(x.shift, hour) && !restingRef.current.has(x.id)).length;
+    const crowdPace = Math.max(1, selling(branchStaff) / Math.max(1, selling(representatives)));
     return [...representatives, ...shown].map((s, slot) => {
       const who = { key: `${s.id}|${s.name}`, name: s.name };   // 外觀與位置跟著員工本人
       if (!shiftOnDuty(s.shift, hour)) return { id: slot, zone: s.zone, mode: "off" as StaffMode, role: s.role, ...who };
       if (restingRef.current.has(s.id)) return { id: slot, zone: s.zone, mode: "rest" as StaffMode, role: s.role, ...who };
       const hqIdx = s.branchId === "taipei-hq" ? HQ_DEPARTMENTS.findIndex((d) => d.name === s.dept) : -1;
-      return { id: slot, zone: s.zone, mode: "work" as StaffMode, role: hqIdx >= 0 ? `hq${hqIdx}` : s.role, ...who };
+      return { id: slot, zone: s.zone, mode: "work" as StaffMode, role: hqIdx >= 0 ? `hq${hqIdx}` : postRole(s), ...who,
+        pace: servicePace(s.skill ?? 70) * (postRole(s) === "sales" ? crowdPace : 1) };
     });
-  }, [localStaff]);
+  }, [localStaff, postRole]);
 
   // ---- scene setup (once) ----
   useEffect(() => {
@@ -2172,15 +2200,19 @@ export function App() {
         }
         return tier; // 以進店時看到的售價結帳，中途改價不影響已進店的人
       },
-      wantsToBuy: () => {
-        const flow = footfallBreakdown();
-        if (Math.random() >= flow.conversionStocked) return "no";
-        if (Math.random() < flow.conversion / Math.max(0.01, flow.conversionStocked)) return "buy";
+      wantsToBuy: (helped) => {
+        const rate = footfallBreakdown().buyRate(helped);
+        if (Math.random() >= rate.all) return "no";
+        if (Math.random() < rate.now / Math.max(0.01, rate.all)) return "buy";
         todayRef.current.soldOut += 1;
         return "soldout";
       },
       requestSale: (tier) => sellOneRef.current(tier),
-      onCustomerGaveUp: () => { todayRef.current.lost += 1; },
+      onCustomerGaveUp: (reason) => {
+        todayRef.current.lost += 1;
+        todayRef.current.lostBy[reason] += 1;
+        gameRef.current.satisfaction = Math.max(0, gameRef.current.satisfaction - (reason === "service" ? 0.3 : 0.05));
+      },
       });
     } catch {
       setSceneError("這台裝置暫時無法建立 3D 畫面（WebGL 不可用或記憶體不足），存檔沒有受影響。請關閉其他分頁後重新載入。");
@@ -2343,10 +2375,10 @@ export function App() {
       if (g.branchSettings[g.branchId]?.promo) spent.promoCost += promoCostRef.current(g.branchId) / 720;
       const flowNow = footfallBreakdown();
       // 開幾條收銀線＝收銀員＋自助結帳機；總結帳速度由結帳能力決定。
-      const lanes = Math.max(1, Math.min(6, flowNow.cashiers + (g.upgrades.selfcheckout ?? 0)));
-      sceneRef.current?.setCheckout(lanes, 60 * lanes / flowNow.capacity);
+      const lanes = Math.min(6, flowNow.cashiers + (g.upgrades.selfcheckout ?? 0));
+      sceneRef.current?.setCheckout(lanes, 60 * Math.max(1, lanes) / Math.max(1, flowNow.capacity), flowNow.cashiers);
       // 排隊太久會拖累滿意度：宣傳帶來客人，也要有人結帳。
-      const queuePenalty = Math.min(5, (1 - flowNow.checkout) * 10);
+      const queuePenalty = Math.min(5, (1 - flowNow.checkout) * 10) + Math.min(5, flowNow.helpLost * 10);
       const target = 52 + Math.min(1.2, onDuty / 14) * 26 + stockRatio * 14 +
         (g.upgrades.showroom ?? 0) * 2 + (g.upgrades.selfcheckout ?? 0) * 2 - utilityPenalty - queuePenalty;
       g.satisfaction += (Math.min(98, target) - g.satisfaction) * 0.02;
@@ -6251,12 +6283,14 @@ export function App() {
         })()}
         {/* 目前瓶頸：一行說明最限制收入的一項，點開看解法。 */}
         {started && mode === "manager" && !panel && !workstation && (() => {
-          const b = footfallBreakdown().bottleneck;
+          const b = footfallBreakdown().bottleneck, crowd = sceneRef.current?.getCrowd();
           return (
             <div className="mx-2 mt-1.5 flex justify-center">
               <button type="button" aria-label={`目前瓶頸：${b.label}，點開看解法`} onClick={() => setBottleneckOpen(true)}
                 className={`pointer-events-auto min-h-9 rounded-full px-3.5 py-1.5 text-xs font-black shadow ${b.id === "traffic" ? "bg-white/92 text-[#17171c]" : "bg-[#f5c542] text-[#17171c]"}`}>
-                瓶頸：{b.label}{b.loss > 0 ? `・少賺約 ${Math.round(b.loss * 100)}%` : ""} ›
+                {crowd && crowd.waitingSales > 0 && b.id === "staff" ? `${crowd.waitingSales} 位客人等銷售員・今天流失 ${todayRef.current.lostBy.sales} 位`
+                  : crowd && crowd.queueing > 2 && b.id === "checkout" ? `${crowd.queueing} 位客人等結帳・今天流失 ${todayRef.current.lostBy.checkout} 位`
+                    : `瓶頸：${b.label}${b.loss > 0 ? `・少賺約 ${Math.round(b.loss * 100)}%` : ""}`} ›
               </button>
             </div>
           );
@@ -8642,7 +8676,7 @@ export function App() {
               {daySummary.branchUnits > 0 && <Row label="其他分店出貨" value={`${daySummary.branchUnits} 件`} />}
               {daySummary.lateDeduct > 0 && <Row label="遲到早退扣薪" value={fmt(daySummary.lateDeduct)} />}
               {daySummary.soldOut > 0 && <Row label="缺貨買不到而離開" value={`${daySummary.soldOut} 人`} />}
-              {todayRef.current.lost > 0 && <Row label="排隊太久離開" value={`${todayRef.current.lost} 人`} />}
+              {todayRef.current.lost > 0 && <Row label="等不到店員離開" value={`${todayRef.current.lost} 人（銷售 ${todayRef.current.lostBy.sales}・結帳 ${todayRef.current.lostBy.checkout}・客服 ${todayRef.current.lostBy.service}）`} />}
               <Row label="現場營業額" value={fmt(daySummary.sales)} />
               <Row label="今天已入帳現金" value={fmt(daySummary.liveCash)} bold />
               <Row label="其他分店營利（計入本週待結算）" value={fmt(daySummary.branchIncome)} />
@@ -8698,8 +8732,9 @@ export function App() {
         const go = (fn: () => void) => () => { setBottleneckOpen(false); fn(); };
         const open = (p: Panel) => go(() => { setPanelHistory([]); setPanel(p); });
         const restockCost = restockPlan().reduce((a, x) => a + x.qty * x.cost, 0);
-        const spareCashier = g.staff.find((st) => st.branchId === g.branchId && st.role === "cashier"
+        const spareOf = (role: RoleId) => g.staff.find((st) => st.branchId === g.branchId && st.role === role
           && st.shift === "off" && st.lastDisciplineDay !== g.day && (st.restUntilDay ?? 0) < g.day);
+        const spareCashier = spareOf("cashier"), spareSales = spareOf("sales"), short = salesShort(flow.value, flow.salesPower);
         const full = b.id === "traffic" && flow.value >= MAX_ARRIVALS - 0.05;
         const fixes: { label: string; note: string; run: () => void; lock?: string | null }[] =
           b.id === "checkout" ? [
@@ -8717,6 +8752,15 @@ export function App() {
             { label: "一鍵補貨", note: `依熱賣程度備約三天份，約 ${fmt(restockCost)}；資金不足會先補最缺的`, run: go(restockAll) },
             { label: "只補熱賣商品", note: "自己挑商品補，保留現金", run: open("products") },
           ] : b.id === "staff" ? [
+            ...(spareSales ? [{ label: `請備用的 ${spareSales.name} 來接待`, note: "免招募費，排進目前這一班；要付日薪",
+              run: go(() => {
+                setPost(spareSales, flow.period, g.day);
+                endRest(spareSales.id);
+                sceneRef.current?.setStaff(staffModes());
+                toast(`${spareSales.name} 已排進${flow.period === "morning" ? "早班" : "晚班"}銷售。`);
+                saveSoon(); bump();
+              }) }] : []),
+            { label: "招募銷售員", note: `這一班建議再加 ${short} 位，每位每分鐘多接待約 4 位客人；要付簽約金與薪資`, run: go(() => recruitForBranch(g.branchId, "sales")) },
             { label: "調整排班", note: "把備用的人排進早晚班，不用招募費；要付日薪", run: open("staff") },
             { label: "依建議編排", note: "先比較三種方式，再決定", run: go(() => askAdjustStaff(g.branchId)) },
           ] : full ? [
@@ -8738,7 +8782,8 @@ export function App() {
                 店內 {sceneRef.current?.getCrowd().inStore ?? 0} 人・排隊 {sceneRef.current?.getCrowd().queueing ?? 0} 人・今天等太久離開 {todayRef.current.lost} 人・缺貨離開 {todayRef.current.soldOut} 人
               </p>
               <p className="mt-2 rounded-xl bg-[#fff7fa] px-3 py-2 text-xs font-bold leading-relaxed text-slate-600">
-                現實時間每分鐘：進店 {flow.value.toFixed(1)} 人・想結帳 {(flow.value * flow.conversion).toFixed(1)} 人・結帳能力 {flow.capacity} 人（收銀員 {flow.cashiers} 位）
+                現實時間每分鐘：進店 {flow.value.toFixed(1)} 人・需要介紹 {(flow.value * HELP_SHARE).toFixed(1)} 人（銷售員 {flow.sellers} 位在崗）・結帳能力 {flow.capacity} 人（收銀員 {flow.cashiers} 位在崗）
+                <br />今天流失：等銷售員 {todayRef.current.lostBy.sales} 人・等結帳 {todayRef.current.lostBy.checkout} 人・等客服 {todayRef.current.lostBy.service} 人
               </p>
               <div className="mt-3 flex flex-col gap-2">
                 {fixes.map((f) => (
